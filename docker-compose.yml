@@ -70,6 +70,25 @@ services:
       retries: 30
       start_period: 20s
 
+  # End-to-end tests (Playwright). One command: docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    profiles: ["e2e"]
+    depends_on:
+      app:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    working_dir: /e2e
+    environment:
+      CI: ${CI:-}
+      # global-setup.ts proxies localhost:8080 -> app:8080 and localhost:8025 -> mailpit:8025 (see e2e/README.md)
+      PROXY_TARGETS: 8080=app:8080,8025=mailpit:8025
+    volumes:
+      - ./e2e:/e2e
+      - /e2e/node_modules # container-only deps (never written to the host folder)
+    command: ["sh", "-c", "npm ci --no-audit --no-fund && npx playwright test"]
+
   app2:
     <<: *app
     profiles: ["ha"]
