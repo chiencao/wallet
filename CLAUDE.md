@@ -193,5 +193,6 @@ human stepped in).
 - [x] Final scope agreed: bank simulator, shop, reconciliation, admin, JWT+RBAC, Docker (2026-12-17)
 - [x] Phase 0 scaffold (2026-12-17): 44 backend tests green, docker compose up works
 - [x] Phase 1 parallel build (2026-12-17): 6 agents merged; 292 backend + 33 frontend tests; HTTP + browser E2E pass
-- [ ] Phase 2 integrate, review, deploy, README
+- [x] Phase 2 (2026-12-17): E2E suite (19 green), independent review (8 findings fixed), webhook rate limit, ha demo, README, deploy config
+- [ ] Deploy (waiting for candidate's Render / Neon / Brevo accounts; see docs/deploy.md)
 - [ ] Hello-world deploy on Render + Neon tested by candidate

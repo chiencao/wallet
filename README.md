@@ -24,7 +24,7 @@ Only Docker is needed: keys and secrets are generated on first start into a Dock
 |---|---|
 | Backend tests (Testcontainers) | `cd backend && ./mvnw verify` |
 | Frontend tests + build | `cd frontend && npm ci && npm test && npm run build` |
-| End-to-end (Playwright, in Docker) | see [e2e/README.md](e2e/README.md) |
+| End-to-end (Playwright, in Docker, 19 tests) | `docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e` (or `bash e2e/run.sh` if ports 8080/8025/5432 are busy); see [e2e/README.md](e2e/README.md) |
 | Two instances, job runs once | `bash scripts/ha-demo.sh` (nginx on :8088 in front of two app instances) |
 
 ## Try this (5 minutes)
@@ -161,7 +161,7 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
 
 **Evals that gate the agents' code:** 296 backend tests (Testcontainers Postgres, including concurrency and
 idempotency races, the RBAC matrix, database trigger tests, ArchUnit module boundaries), 33 frontend unit tests,
-Playwright end-to-end tests of the demo use cases, `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
+19 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
 `scripts/ha-demo.sh`, and CI running all of them.
 
 ## Where I had to step in
