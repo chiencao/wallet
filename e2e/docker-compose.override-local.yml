@@ -1,0 +1,13 @@
+# nexxo-fp: c90f59d7
+# Local override for running the E2E suite next to another stack of this project (same machine):
+# no published host ports (the e2e container uses the compose network) and its own app image tag.
+#   docker compose -p wallet-e2e -f docker-compose.yml -f e2e/docker-compose.override-local.yml \
+#     --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e
+services:
+  postgres:
+    ports: !reset []
+  mailpit:
+    ports: !reset []
+  app:
+    image: wallet-e2e:local
+    ports: !reset []
