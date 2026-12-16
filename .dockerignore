@@ -1,0 +1,11 @@
+# nexxo-fp: afaa75f8
+.git
+**/node_modules
+**/dist
+**/target
+frontend/.vite
+agent-log
+docs
+e2e
+*.md
+!frontend/**/*.md

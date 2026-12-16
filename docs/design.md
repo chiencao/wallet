@@ -1,0 +1,281 @@
+<!-- nexxo-fp: 049b3860 -->
+# Wallet platform: design (final, agreed 2026-12-17)
+
+The API contracts (§6) and schema (§5) are frozen after Phase 0. Change them only through the lead agent.
+
+## 1. Scope
+
+A USD wallet with a double-entry ledger, plus two simulated outside systems so the wallet can be used end to end:
+
+| Site | Path | Who uses it | What it does |
+|---|---|---|---|
+| Portal | `/` | everyone | 3 links (Bank, Shop, Wallet) + demo accounts and passwords |
+| Bank simulator | `/bank` | customer | one amount field + button: top up a wallet virtual account; chaos switches |
+| Shop (e-commerce) | `/shop` | customer | seeded cart, "Pay with Wallet" checkout only |
+| Wallet user site | `/wallet` | USER | balance, top up (link to bank), send money, activity, pay page for checkout |
+| Wallet admin site | `/wallet/admin` | ADMIN | reconciliation dashboard, transaction investigation |
+
+**Must:** minimal sign-up + seeded accounts; JWT with roles, logout revocation, RBAC; P2P transfers; history; bank top-up
+via signed webhook; shop checkout via merchant API + hosted pay page; daily reconciliation job (single instance) with
+email alert; admin dashboards; idempotency everywhere money moves; audit trail; one-command Docker run; free deploy.
+
+**Stretch:** seller payout wallet → bank; refunds; shop webhooks; live 2-instance demo on the host.
+
+**Out (README "with more time"):** passkeys/MFA, email verification + password reset, multi-currency/FX, real bank rails,
+KYC/AML limits, mTLS (FAPI), admin 4-eyes approval for adjustments.
+
+## 2. Architecture
+
+One Spring Boot app (Java 25, Spring Boot 4.1.3), one Postgres, deployed once (modular monolith):
+
+```
+┌──────────────────────── one Spring Boot deployable ─────────────────────────┐
+│ portal (Thymeleaf)   bank (Thymeleaf + API)   shop (Thymeleaf + backend)     │
+│ wallet API (/api/**) + wallet SPA (React, /wallet/**)                        │
+│ schemas: wallet · bank · shop   (each module owns its schema)                │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Modules talk to each other **only over HTTP**, through their public APIs and configurable base URLs (`app.bank.base-url`,
+  `app.wallet.base-url`), never through each other's Java classes or tables. An ArchUnit test enforces it: `bank..` and
+  `shop..` must not depend on wallet packages and the reverse. Splitting into separate services later = configuration only.
+- Java packages (root `com.walletdemo`): `shared` (errors, money, security utils), `auth`, `ledger`, `transfer`,
+  `payment` (merchant API, payment intents, pay page API), `bankintegration` (webhook receiver, bank API client),
+  `reconciliation` (job, alerts), `admin` (admin APIs), `bank`, `shop`, `portal`.
+- Flyway: one Flyway instance per schema (`db/migration/wallet`, `db/migration/bank`, `db/migration/shop`), each with its own
+  history table, so agents never collide on version numbers.
+
+### Docker (one command)
+
+`docker compose up --build` starts:
+
+| Service | Image | Port | Purpose |
+|---|---|---|---|
+| `secrets` | alpine + openssl (one-shot) | – | generates dev keys/secrets into volume `secrets` if missing (JWT key, wallet→bank client key, webhook HMAC secret, merchant API key + its hash, cron token) |
+| `postgres` | postgres:17 | 5432 | all schemas |
+| `mailpit` | axllent/mailpit | 8025 (UI) | catches alert emails locally |
+| `app` | built from `Dockerfile` | 8080 | the whole platform: open http://localhost:8080 |
+
+`docker compose --profile ha up --build` adds `app2` + `lb` (nginx, port 8081) to show the reconciliation job runs on only one
+instance. The Dockerfile is multi-stage (node → frontend build, maven → jar, JRE runtime), so the host needs only Docker.
+
+## 3. Authentication and authorization
+
+### Wallet users (browser)
+- Passwords: **Argon2id** (Spring Security `Argon2PasswordEncoder`, m=19 MiB, t=2, p=1, 16-byte salt, 32-byte hash).
+  Policy: 12–128 chars, rejects common passwords, no composition rules (NIST SP 800-63B). Generic login error; 5 failures →
+  15-minute lock; per-IP rate limit.
+- **Access token:** JWT signed **ES256** (ECDSA P-256), 15 minutes, claims `iss`, `sub` (user id), `roles` (`["USER"]` or
+  `["ADMIN"]`), `jti`, `iat`, `exp`. Public key at `/.well-known/jwks.json`.
+- **Refresh token:** 256-bit random, opaque, stored as SHA-256 hash, 7 days, **rotated on every use**; reuse of a rotated
+  token revokes the whole family.
+- Both in cookies: `HttpOnly; Secure; SameSite=Strict; Path` scoped (`/api` and `/api/auth/refresh`). Never in
+  localStorage. CSRF token (`XSRF-TOKEN` cookie → `X-XSRF-TOKEN` header) as defense in depth.
+- **Logout:** deletes the refresh token family and inserts the access token's `jti` into `revoked_tokens` (until `exp`).
+  Every request checks `jti` (Caffeine cache, 30 s, in front of the table). Trade-off documented: instant revocation costs a
+  lookup per request.
+
+### RBAC (URL rules + `@PreAuthorize` + ownership checks)
+
+| Caller | Credential | Allowed |
+|---|---|---|
+| anyone | – | `/`, `/bank/**`, `/shop/**`, `/wallet/**` static, `POST /api/auth/{signup,login,refresh}`, `/.well-known/jwks.json`, `/actuator/health` |
+| USER | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/wallet`, `/api/transfers`, `/api/recipients`, `/api/transactions/**` (own only), `/api/payments/{id}` + `/confirm` |
+| ADMIN | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/admin/**`. **No money-moving endpoints** (separation of duties) except the audited "post missing deposit" |
+| Merchant (shop backend) | `Authorization: Bearer sk_...` API key (SHA-256 hash in DB) | `/api/merchant/v1/**` |
+| Bank | HMAC signature | `POST /api/webhooks/bank` |
+| Scheduler (GitHub Actions) | `Authorization: Bearer <cron token>` | `POST /internal/jobs/reconcile` |
+
+A parameterised test checks every (caller × endpoint) pair: 401 / 403 / 2xx.
+
+### Wallet → Bank (wallet as API client)
+**OAuth 2.0 client credentials grant with `private_key_jwt` client authentication** (RFC 6749 §4.4, RFC 7523; the
+FAPI 2.0 / Open Banking pattern without mTLS):
+1. Wallet signs a client assertion JWT (ES256, `iss`=`sub`=client id, `aud`=bank token URL, `jti`, `exp` ≤ 60 s) with its private key.
+2. `POST /bank/oauth/token` `grant_type=client_credentials&scope=statements:read&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=...`
+3. Bank verifies the signature with the wallet's registered public key, rejects a reused `jti`, and returns an access token
+   (JWT signed by the bank, 5 minutes, `scope`).
+4. Wallet calls `GET /bank/api/v1/accounts/{pooledAccount}/statement?date=YYYY-MM-DD` with `Authorization: Bearer`.
+No shared secret crosses the network. mTLS is skipped because the host terminates TLS at its proxy (README).
+
+### Bank → Wallet (webhooks)
+HMAC-SHA256 over `timestamp + "." + rawBody`, header `Bank-Signature: t=<unix>,v1=<hex>`. The wallet compares in
+constant time, accepts only timestamps within ±5 min, stores the raw event, ignores duplicate `eventId`, and answers 2xx.
+The bank retries 3× with backoff (1 s, 5 s, 25 s).
+
+## 4. Money flows (double entry, signed cents, every entry sums to 0)
+
+Sign convention: negative = money leaves the account, positive = money enters.
+`BANK_SETTLEMENT` mirrors the wallet's pooled account at the bank: `-balance(BANK_SETTLEMENT)` = money the bank holds
+for wallet users = sum of all user wallets.
+
+| Event | Journal type | Postings |
+|---|---|---|
+| Bank top-up (webhook or admin "post missing deposit") | `BANK_DEPOSIT` (`external_ref` = bank reference, UNIQUE) | BANK_SETTLEMENT −X, user +X |
+| P2P send | `TRANSFER` (idempotency key) | sender −X, recipient +X |
+| Shop checkout | `PAYMENT` (`payment_intent_id` UNIQUE) | customer −X, seller +X |
+| Correction | `ADJUSTMENT` (admin, audited) | reversing lines |
+
+Locking: `SELECT … FOR UPDATE` on the involved accounts in ascending id order, in the same transaction as postings and
+balance updates. User wallets `CHECK (balance_minor >= 0)`. `journal_entries`, `postings`, `audit_events`,
+`bank_webhook_events` are append-only (triggers). Deferred constraint trigger: postings of a journal entry sum to 0.
+
+Idempotency: `Idempotency-Key` (UUID) required on `POST /api/transfers` and `POST /api/merchant/v1/payment-intents`;
+`UNIQUE (initiated_by, idempotency_key)` + `request_hash`; same key + same body → same response; other body → 422.
+Deposits are idempotent on bank reference, payments on payment intent id.
+
+## 5. Database
+
+### Schema `wallet`
+
+| Table | Columns (main) |
+|---|---|
+| `users` | id uuid PK, email UNIQUE (lower-case), display_name, password_hash, role (`USER`/`ADMIN`), failed_login_count, locked_until, created_at |
+| `accounts` | id uuid PK, user_id FK null, type (`USER_WALLET`/`BANK_SETTLEMENT`), code UNIQUE null, va_number UNIQUE null (bank virtual account, users only), currency `USD`, balance_minor bigint, version, created_at |
+| `journal_entries` | id uuid PK, type, initiated_by FK null, idempotency_key uuid null, request_hash char(64) null, external_ref UNIQUE null, payment_intent_id UNIQUE null, memo, created_at; UNIQUE(initiated_by, idempotency_key) |
+| `postings` | id bigserial PK, journal_entry_id FK, account_id FK, amount_minor bigint ≠ 0, currency, balance_after_minor, created_at |
+| `refresh_tokens` | id uuid PK, user_id, family_id, token_hash char(64) UNIQUE, expires_at, rotated_at null, revoked_at null, created_at |
+| `revoked_tokens` | jti PK, user_id, expires_at, revoked_at |
+| `merchants` | id uuid PK, name, seller_user_id FK, api_key_hash char(64) UNIQUE, allowed_return_url_prefix, created_at |
+| `payment_intents` | id uuid PK, merchant_id FK, order_ref, amount_minor, currency, status (`CREATED`/`SUCCEEDED`/`EXPIRED`), return_url, idempotency_key, request_hash, customer_user_id null, journal_entry_id null, expires_at, created_at, updated_at; UNIQUE(merchant_id, idempotency_key) |
+| `bank_webhook_events` | id bigserial, event_id UNIQUE, type, bank_reference, va_number, amount_minor, raw_body text, signature_valid bool, received_at, journal_entry_id null |
+| `reconciliation_runs` | id uuid PK, business_date UNIQUE, trigger (`SCHEDULED`/`EXTERNAL`/`MANUAL`), status (`RUNNING`/`CLEAN`/`ISSUES`/`FAILED`), started_at, finished_at, matched_count, issue_count, ledger_ok bool, balance_ok bool, error null |
+| `reconciliation_items` | id bigserial, run_id FK, kind (`MISSING_IN_WALLET`/`MISSING_IN_BANK`/`AMOUNT_MISMATCH`/`LEDGER_IMBALANCE`/`BALANCE_MISMATCH`), bank_reference null, journal_entry_id null, bank_amount_minor null, wallet_amount_minor null, status (`OPEN`/`RESOLVED`), resolution_note null, resolved_by null, resolved_at null |
+| `audit_events` | id bigserial, actor_user_id null, actor_type (`USER`/`ADMIN`/`MERCHANT`/`BANK`/`SYSTEM`), type, ip, user_agent, details jsonb, created_at |
+| `shedlock` | name PK, lock_until, locked_at, locked_by |
+
+Re-running reconciliation for the same date = new attempt: on MANUAL re-run the old run row is kept and marked superseded
+(implementation detail for the reconciliation agent: `UNIQUE (business_date) WHERE superseded = false`).
+
+### Schema `bank`
+| Table | Columns |
+|---|---|
+| `transfers` | id uuid PK, reference UNIQUE (`BNK-20261217-000123`), va_number, amount_minor, direction (`IN`), created_at, webhook_status (`PENDING`/`DELIVERED`/`FAILED`/`SUPPRESSED`), webhook_attempts, chaos (`NONE`/`DROP`/`DUPLICATE`) |
+| `used_client_assertions` | jti PK, expires_at (replay protection for private_key_jwt) |
+
+The pooled account balance = sum of transfers. Bank API clients (wallet client id + public key) come from configuration.
+
+### Schema `shop`
+| Table | Columns |
+|---|---|
+| `products` | id, sku, name, price_minor, image_url |
+| `cart_items` | id, product_id, quantity (the one seeded cart) |
+| `orders` | id uuid, order_ref UNIQUE, total_minor, status (`PENDING`/`PAID`/`EXPIRED`), wallet_payment_id, created_at, paid_at |
+
+### Seed data (Flyway)
+| Who | Email | Role | Wallet | Notes |
+|---|---|---|---|---|
+| Admin | admin@demo.local | ADMIN | – | |
+| Alice | alice@demo.local | USER | $100.00, VA 9704000000000001 | customer |
+| Bob | bob@demo.local | USER | $100.00, VA 9704000000000002 | customer |
+| Seller | seller@demo.local | USER | $0.00, VA 9704000000000003 | owner of merchant "Gadget Hub" |
+
+Demo password for all: shown on the portal page and README (public demo; README says so). The $100 balances are seeded as
+`BANK_DEPOSIT` journal entries **with matching `bank.transfers` rows** (yesterday's date), so the first run is clean.
+Shop: 3 products: headphones $59.99 ×1, USB-C cable $9.50 ×2, phone case $19.01 ×1 → cart total **$98.00**
+(below $100, so Alice can pay right away; a second checkout needs a bank top-up first: good demo of that flow).
+
+Example ledger after: Alice pays the shop $98.00, then tops up $50 at the bank:
+
+| entry | type | postings |
+|---|---|---|
+| seed-1 | BANK_DEPOSIT BNK-…-000001 | BANK_SETTLEMENT −10000, Alice +10000 |
+| seed-2 | BANK_DEPOSIT BNK-…-000002 | BANK_SETTLEMENT −10000, Bob +10000 |
+| e3 | PAYMENT (intent pi_…) | Alice −9800, Seller +9800 |
+| e4 | BANK_DEPOSIT BNK-…-000003 | BANK_SETTLEMENT −5000, Alice +5000 |
+
+Balances: Alice 7200, Bob 10000, Seller 9800, BANK_SETTLEMENT −27000 → sum 0; bank pooled account = 27000 ✓.
+
+## 6. API contracts
+
+Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `errors[]`). Money = integer `amountMinor`.
+
+**Wallet user API**
+| Method & path | Body / query | Response |
+|---|---|---|
+| POST /api/auth/signup | `{email, displayName, password}` | 201 `{user}` + cookies (role USER, wallet + VA created) |
+| POST /api/auth/login | `{email, password}` | 200 `{user:{id,email,displayName,role}}` + cookies; 401 generic; 429 |
+| POST /api/auth/refresh | (refresh cookie) | 204 + new cookies; 401 |
+| POST /api/auth/logout | | 204, cookies cleared, tokens revoked |
+| GET /api/me | | `{id, email, displayName, role}` |
+| GET /api/wallet | | `{accountId, vaNumber, currency, balanceMinor}` |
+| GET /api/recipients?email= | | `{displayName, emailMasked}` / 404 |
+| POST /api/transfers | `{recipientEmail, amountMinor, memo?}` + Idempotency-Key | 201 `{transaction}` / replay 200 / 422 |
+| GET /api/transactions?cursor=&limit=20 | | `{items:[{id,type,direction,amountMinor,counterparty,memo,balanceAfterMinor,createdAt}], nextCursor}` |
+| GET /api/transactions/{id} | | item + `postings[]` (only if caller is a party) |
+| GET /api/payments/{id} | | `{id, merchantName, amountMinor, orderRef, status, expiresAt}` |
+| POST /api/payments/{id}/confirm | | 200 `{status:"SUCCEEDED", redirectUrl}`; 422 insufficient funds / expired; repeat → same result |
+
+**Merchant API** (`Bearer sk_...`)
+| POST /api/merchant/v1/payment-intents | `{amountMinor, currency, orderRef, returnUrl}` + Idempotency-Key | 201 `{id, status, checkoutUrl}` |
+|---|---|---|
+| GET /api/merchant/v1/payment-intents/{id} | | `{id, status, amountMinor, orderRef}` |
+
+**Bank → wallet webhook:** `POST /api/webhooks/bank`, body
+`{eventId, type:"deposit.completed", reference, vaNumber, amountMinor, currency, occurredAt}`.
+
+**Bank API** (`/bank/...`)
+| POST /bank/oauth/token | client credentials + private_key_jwt | `{access_token, token_type:"Bearer", expires_in:300, scope}` |
+|---|---|---|
+| GET /bank/api/v1/accounts/{pooled}/statement?date= | Bearer, scope `statements:read` | `{date, openingMinor, closingMinor, entries:[{reference, vaNumber, amountMinor, createdAt}]}` |
+| POST /bank/topups (form from bank page) | `va`, `amount` (string "50.00"), `chaos` | redirect back with result message |
+| POST /bank/topups/{reference}/resend-webhook | | re-sends the webhook (demo of duplicate safety / repair) |
+
+**Admin API** (ADMIN)
+| GET /api/admin/reconciliation/summary | | last run, open issues, ledger_ok, balance_ok |
+|---|---|---|
+| GET /api/admin/reconciliation/runs?cursor= | | runs list |
+| GET /api/admin/reconciliation/runs/{id} | | run + items |
+| POST /api/admin/reconciliation/runs | `{businessDate}` | 202, runs now (single-instance lock) |
+| POST /api/admin/reconciliation/items/{id}/resolve | `{action: "POST_MISSING_DEPOSIT" \| "MARK_RESOLVED", note}` | 200 |
+| GET /api/admin/transactions/search?q=&from=&to=&amountMinor= | | matches (journal entries, payment intents, bank refs) |
+| GET /api/admin/transactions/{id}/timeline | | entry, postings, idempotency, webhook event (raw, signature_valid), payment intent, audit events, recon items |
+
+**Internal:** `POST /internal/jobs/reconcile` (cron token) → runs for yesterday UTC.
+
+## 7. Reconciliation job
+
+- Triggers: `@Scheduled(cron = "0 0 1 * * *", zone = "UTC")` + **GitHub Actions cron 01:05 UTC** calling `/internal/jobs/reconcile`
+  (wakes a sleeping free host) + admin "Run now". All go through the same service.
+- Single instance: **ShedLock** (JDBC, `lockAtMostFor=10m`) + `UNIQUE(business_date) WHERE NOT superseded`.
+- Checks for business date D (UTC): (1) ledger integrity: every entry sums to 0, each balance = sum of postings, total = 0;
+  (2) bank statement for D (via OAuth client) vs wallet `BANK_DEPOSIT` entries for D, matched by reference →
+  MISSING_IN_WALLET / MISSING_IN_BANK / AMOUNT_MISMATCH; (3) bank closing balance = −balance(BANK_SETTLEMENT).
+- Issues → one email per run to `APP_ADMIN_ALERT_EMAIL` (Brevo HTTP API in production; SMTP to Mailpit locally), with counts and
+  a link to `/wallet/admin/reconciliation/runs/{id}`. Sending failures are logged and never fail the run.
+
+## 8. UX
+
+**Portal `/`:** title, 3 cards (Bank / Shop / Wallet), demo accounts table, short "try this" script.
+
+**Bank `/bank`:** "Demo Bank". Field *Virtual account* (pre-filled from `?va=`), field *Amount (USD)*, button *Top up*.
+Collapsed "Simulate problems": radio None / Don't send webhook / Send webhook twice. Below: last 10 transfers with webhook
+status and a *Resend webhook* button.
+
+**Shop `/shop`:** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet*. Return page: "Order paid ✓" or
+"Payment not completed".
+
+**Wallet user `/wallet`:** Sign in / Sign up → Dashboard (balance, VA number, *Top up at bank* → `/bank?va=…`, *Send*,
+recent activity) → Send (email shows name → amount → memo → Review → Confirm → Receipt) → Activity → Transaction detail
+(with ledger lines) → Pay page `/wallet/pay/{id}` (merchant, amount, order, *Pay*, *Cancel*) → back to shop.
+
+**Wallet admin `/wallet/admin`:** Reconciliation dashboard (tiles, runs table, *Run now*), run detail (items, resolve
+actions with note), Transaction investigation (search box + filters → result list → timeline view).
+
+Sign-in sends ADMIN to `/wallet/admin`, USER to `/wallet`. The SPA hides what a role cannot use; the API enforces it.
+
+## 9. Demo use cases (each = automated test; most also Playwright E2E)
+
+1. Sign up a new user; sign in as user / admin, landing by role.
+2. Logout revokes: the old access token → 401; a rotated refresh token reused → family revoked.
+3. Top up at the bank → webhook → wallet balance updates.
+4. Send money to another user.
+5. Rejected transfer: insufficient funds, unknown recipient, self, bad amount.
+6. Safe retry: same Idempotency-Key / double click → one movement; duplicate webhook → one deposit.
+7. Shop checkout → wallet pay page → Pay → shop shows paid.
+8. Seller sees the income.
+9. History + detail with ledger lines.
+10. RBAC matrix: USER on admin API → 403, no token → 401, merchant key on user API → 401.
+11. Bank "don't send webhook" → reconciliation finds MISSING_IN_WALLET → email in Mailpit.
+12. Admin investigates (timeline) and posts the missing deposit; re-run is clean.
+13. Two instances (`--profile ha`): the job runs once.

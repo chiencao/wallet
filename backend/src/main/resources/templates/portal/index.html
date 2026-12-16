@@ -1,0 +1,35 @@
+<!-- nexxo-fp: d2d7f706 -->
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wallet platform demo</title>
+  <link rel="stylesheet" th:href="@{/css/sites.css}">
+</head>
+<body>
+<main class="page">
+  <h1>Wallet platform demo</h1>
+  <p class="muted">A USD wallet on a double-entry ledger, with a simulated bank and a simulated shop.</p>
+
+  <div class="cards">
+    <a class="card" href="/bank"><h2>🏦 Demo Bank</h2><p>Top up a wallet when it runs out of money.</p></a>
+    <a class="card" href="/shop"><h2>🛒 Gadget Hub</h2><p>Check out a cart and pay with the wallet.</p></a>
+    <a class="card" href="/wallet/"><h2>👛 Wallet</h2><p>Users: balance, send, history. Admin: reconciliation, investigation.</p></a>
+  </div>
+
+  <h2>Demo accounts</h2>
+  <table>
+    <thead><tr><th>Email</th><th>Role</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>alice@demo.local</td><td>USER</td><td>customer, $100.00, VA 9704000000000001</td></tr>
+      <tr><td>bob@demo.local</td><td>USER</td><td>customer, $100.00, VA 9704000000000002</td></tr>
+      <tr><td>seller@demo.local</td><td>USER</td><td>owner of the Gadget Hub merchant</td></tr>
+      <tr><td>admin@demo.local</td><td>ADMIN</td><td>reconciliation &amp; investigation</td></tr>
+    </tbody>
+  </table>
+  <p>Password for all demo accounts: <code th:text="${demoPassword}">DemoPass-2026!</code> (public demo data).
+    You can also sign up for a new account.</p>
+</main>
+</body>
+</html>

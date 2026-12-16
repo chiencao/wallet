@@ -1,0 +1,23 @@
+# nexxo-fp: 2fcdd6e6
+# Build output
+**/target/
+**/node_modules/
+**/dist/
+backend/src/main/resources/static/wallet/
+
+# Local secrets and env
+.env
+*.env
+!.env.example
+app.properties
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/

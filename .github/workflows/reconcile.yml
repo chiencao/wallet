@@ -1,0 +1,21 @@
+# nexxo-fp: 0bbb1b71
+# Daily reconciliation trigger. The free host sleeps when idle, so the app's own 01:00 UTC timer may not fire;
+# this calls the protected endpoint at 01:05 UTC, which wakes the app and runs the job (ShedLock keeps it single).
+# Needs repository variable APP_URL (e.g. https://your-app.onrender.com) and secret CRON_TOKEN (= APP_CRON_TOKEN).
+name: Daily reconciliation
+
+on:
+  schedule:
+    - cron: "5 1 * * *"
+  workflow_dispatch:
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    if: ${{ vars.APP_URL != '' }}
+    steps:
+      - name: Trigger reconciliation for yesterday (UTC)
+        run: |
+          curl -fsS -X POST "${{ vars.APP_URL }}/internal/jobs/reconcile" \
+            -H "Authorization: Bearer ${{ secrets.CRON_TOKEN }}" \
+            --retry 6 --retry-delay 20 --retry-all-errors --max-time 120
