@@ -119,30 +119,34 @@ public class BankWebhookService {
       return insertEvent(event, rawBody, true, null) ? Outcome.UNKNOWN_ACCOUNT : Outcome.DUPLICATE;
     }
 
+    // One transaction for the credit, the event row and the audit row (LedgerService joins it): a crash can no longer
+    // leave a credited deposit without its TOPUP audit (found by the independent review).
+    return tx.execute(status -> creditAndRecord(event, rawBody, wallet.get(), request));
+  }
+
+  private Outcome creditAndRecord(Event event, String rawBody, Account wallet, RequestInfo request) {
     PostedEntry entry = ledger.post(JournalCommand.bankDeposit(event.reference(), ledgerQueries.bankSettlement().id(),
-        wallet.get().id(), event.amountMinor(), null, "Bank top-up"));
-    long credited = entry.lineFor(wallet.get().id()).amountMinor();
+        wallet.id(), event.amountMinor(), null, "Bank top-up"));
+    long credited = entry.lineFor(wallet.id()).amountMinor();
     if (credited != event.amountMinor()) {
       // Same reference already posted with another amount: never post twice; reconciliation shows the mismatch.
       log.error("Bank reference {} already posted with amount {}, webhook says {}", event.reference(), credited,
           event.amountMinor());
     }
 
-    Boolean inserted = tx.execute(status -> {
-      boolean fresh = insertEvent(event, rawBody, true, entry.id());
-      if (fresh && !entry.replayed()) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("eventId", event.eventId());
-        details.put("bankReference", event.reference());
-        details.put("amountMinor", event.amountMinor());
-        details.put("walletAccountId", wallet.get().id().toString());
-        details.put("userId", String.valueOf(wallet.get().userId()));
-        details.put("journalEntryId", entry.id().toString());
-        audit.record(null, AuditLog.ActorType.BANK, "TOPUP", request, details);
-      }
-      return fresh;
-    });
-    return Boolean.TRUE.equals(inserted) && !entry.replayed() ? Outcome.CREDITED : Outcome.DUPLICATE;
+    boolean fresh = insertEvent(event, rawBody, true, entry.id()); // ON CONFLICT DO NOTHING: never aborts the tx
+    if (!entry.replayed()) {
+      // Audit every credit exactly once: it commits (or rolls back) together with the credit itself.
+      Map<String, Object> details = new LinkedHashMap<>();
+      details.put("eventId", event.eventId());
+      details.put("bankReference", event.reference());
+      details.put("amountMinor", event.amountMinor());
+      details.put("walletAccountId", wallet.id().toString());
+      details.put("userId", String.valueOf(wallet.userId()));
+      details.put("journalEntryId", entry.id().toString());
+      audit.record(null, AuditLog.ActorType.BANK, "TOPUP", request, details);
+    }
+    return fresh && !entry.replayed() ? Outcome.CREDITED : Outcome.DUPLICATE;
   }
 
   private boolean eventExists(String eventId) {

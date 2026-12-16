@@ -311,8 +311,28 @@ class AuthFlowTest {
   }
 
   @Test
-  void logoutWithoutTokenIs401() throws Exception {
-    mvc.perform(post("/api/auth/logout").with(csrf())).andExpect(status().isUnauthorized());
+  void logoutWithNothingJustClearsCookies() throws Exception {
+    var response = mvc.perform(post("/api/auth/logout").with(csrf())).andReturn().getResponse();
+    assertThat(response.getStatus()).isEqualTo(204);
+    assertThat(setCookieHeader(response, AuthCookies.REFRESH)).contains("Max-Age=0");
+  }
+
+  @Test
+  void logoutAfterTheAccessCookieExpiredStillRevokesTheRefreshFamily() throws Exception {
+    // Idle > 15 min: the browser has dropped the access cookie; only the refresh cookie is sent.
+    String email = uniqueEmail();
+    signup(mvc, email, STRONG_PASSWORD);
+    Cookie r1 = refresh(login(mvc, email, STRONG_PASSWORD).getResponse());
+
+    var logout = mvc.perform(post("/api/auth/logout").with(csrf()).cookie(r1)).andReturn().getResponse();
+    assertThat(logout.getStatus()).isEqualTo(204);
+    assertThat(refreshWith(r1).getStatus()).isEqualTo(401); // the session cannot come back
+    assertThat(auditCount(userId(email), "LOGOUT")).isEqualTo(1);
+  }
+
+  @Test
+  void logoutStillRequiresCsrf() throws Exception {
+    mvc.perform(post("/api/auth/logout")).andExpect(status().isForbidden());
   }
 
   // ------------------------------------------------------------------ helpers

@@ -122,6 +122,22 @@ class LedgerServiceTest {
   }
 
   @Test
+  void concurrentRetriesOfALargeTransferReplayInsteadOfFailingWithInsufficientFunds() throws Exception {
+    TestUser alice = data.user();
+    TestUser bob = data.user();
+    data.fund(alice, 10_000);
+    UUID key = UUID.randomUUID();
+
+    // $80 of $100: once the first commits, the balance ($20) is too low for a SECOND transfer, so a retry that
+    // waited on the lock must replay the first result, not fail with insufficient-funds.
+    List<PostedEntry> results = runConcurrently(20, () -> ledger.post(JournalCommand.transfer(alice.id(), key,
+        "same", null, alice.wallet().id(), bob.wallet().id(), 8_000)));
+
+    assertThat(results).extracting(PostedEntry::id).containsOnly(results.getFirst().id());
+    assertThat(data.balance(alice)).isEqualTo(2_000);
+  }
+
+  @Test
   void concurrentTransfersNeverOverdrawAndNeverDeadlock() throws Exception {
     TestUser alice = data.user();
     TestUser bob = data.user();

@@ -199,7 +199,7 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 | POST /api/auth/signup | `{email, displayName, password}` | 201 `{user}` + cookies (role USER, wallet + VA created); 400 validation; 409 email-taken; 429 |
 | POST /api/auth/login | `{email, password}` | 200 `{user:{id,email,displayName,role}}` + cookies; 401 generic; 423 account-locked (5 failures, 15 min); 429 |
 | POST /api/auth/refresh | (refresh cookie) | 204 + new cookies; 401 |
-| POST /api/auth/logout | | 204, cookies cleared, tokens revoked |
+| POST /api/auth/logout | | 204, cookies cleared; revokes the refresh family (by cookie) and the access token if still valid; works without a valid access token (CSRF still required) |
 | GET /api/me | | `{id, email, displayName, role}` |
 | GET /api/wallet | | `{accountId, vaNumber, currency, balanceMinor}` |
 | GET /api/recipients?email= | | `{displayName, emailMasked}` / 404 |

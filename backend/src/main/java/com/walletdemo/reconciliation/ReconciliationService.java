@@ -104,15 +104,19 @@ public class ReconciliationService {
   /** Inserts the RUNNING row, or returns empty when an existing run of this date must be kept. */
   private Optional<UUID> start(LocalDate d, Trigger trigger) {
     var existing = jdbc.sql("""
-            SELECT id, status, started_at < now() - CAST(:stale AS interval) AS stale
+            SELECT id, status, started_at < now() - CAST(:stale AS interval) AS stale,
+                   started_at < (CAST(:d AS date) + 1)::timestamp AT TIME ZONE 'UTC' AS partial_day
             FROM wallet.reconciliation_runs WHERE business_date = :d AND NOT superseded FOR UPDATE""")
         .param("d", d).param("stale", STALE_RUNNING)
         .query((rs, n) -> new Object[] {rs.getObject("id", UUID.class), rs.getString("status"),
-            rs.getBoolean("stale")})
+            rs.getBoolean("stale"), rs.getBoolean("partial_day")})
         .optional();
     if (existing.isPresent()) {
       String status = (String) existing.get()[1];
-      boolean retryable = Status.FAILED.name().equals(status)
+      // A finished run that started before the business day was over (e.g. an admin "Run now" for today) only saw
+      // part of the day: the scheduled run must redo it (found by the independent review).
+      boolean partialDay = !Status.RUNNING.name().equals(status) && (Boolean) existing.get()[3];
+      boolean retryable = Status.FAILED.name().equals(status) || partialDay
           || (Status.RUNNING.name().equals(status) && (Boolean) existing.get()[2]);
       if (trigger != Trigger.MANUAL && !retryable) {
         return Optional.empty();

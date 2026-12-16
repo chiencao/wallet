@@ -60,11 +60,7 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   })
 
   if (response.status === 401 && options.retryOn401 !== false && !path.startsWith('/api/auth/')) {
-    const refreshed = await api<void>('/api/auth/refresh', { method: 'POST', retryOn401: false }).then(
-      () => true,
-      () => false,
-    )
-    if (refreshed) return api<T>(path, { ...options, retryOn401: false })
+    if (await refreshOnce()) return api<T>(path, { ...options, retryOn401: false })
   }
   if (!response.ok) {
     let problem: Problem = { status: response.status }
@@ -91,4 +87,20 @@ export function newIdempotencyKey(): string {
   b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
   const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+// One refresh at a time: when several requests get 401 together (e.g. the dashboard after an idle period), they all
+// wait for the same POST /api/auth/refresh. Two parallel refreshes would present the same refresh token twice, which
+// the server treats as token theft and revokes the session (found by the independent review).
+let refreshInFlight: Promise<boolean> | null = null
+function refreshOnce(): Promise<boolean> {
+  refreshInFlight ??= api<void>('/api/auth/refresh', { method: 'POST', retryOn401: false })
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(() => {
+      refreshInFlight = null
+    })
+  return refreshInFlight
 }

@@ -124,6 +124,15 @@ class AdminReconciliationApiTest extends ReconciliationTestBase {
     resolve(admin, itemId, "POST_MISSING_DEPOSIT", "x".repeat(501)).andExpect(status().isBadRequest());
     resolve(admin, itemId, "DELETE_EVERYTHING", "note").andExpect(status().isBadRequest());
 
+    // The test wallet was opened just now, after the (fake) bank transfer: crediting it is refused, because the
+    // current VA owner did not send that money. Backdate the wallet to before the transfer to model the real case.
+    resolve(admin, itemId, "POST_MISSING_DEPOSIT", "Webhook lost; checked bank statement")
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.type").value("/problems/wallet-opened-after-transfer"));
+    jdbc.sql("UPDATE wallet.accounts SET created_at = :t WHERE id = :id")
+        .param("t", java.sql.Timestamp.from(day.minusDays(1).atStartOfDay().toInstant(java.time.ZoneOffset.UTC)))
+        .param("id", user.wallet().id()).update();
+
     long before = data.balance(user);
     resolve(admin, itemId, "POST_MISSING_DEPOSIT", "Webhook lost; checked bank statement")
         .andExpect(status().isOk())

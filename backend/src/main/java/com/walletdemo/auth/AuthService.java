@@ -143,6 +143,12 @@ class AuthService {
     }
 
     return tx.execute(s -> {
+      // Re-check the lock after the (slow) hash: parallel wrong guesses may have locked the account meanwhile;
+      // without this, a right guess sent in the same burst would still sign in (found by the independent review).
+      Instant lockedNow = users.byId(user.id()).map(User::lockedUntil).orElse(null);
+      if (lockedNow != null && lockedNow.isAfter(clock.instant())) {
+        throw locked();
+      }
       users.resetFailures(user.id());
       audit.record(user.id(), actorType(user), "LOGIN_SUCCESS", request, Map.of());
       return startSession(user, UUID.randomUUID());
@@ -200,23 +206,33 @@ class AuthService {
 
   // ------------------------------------------------------------------ logout
 
+  /** Revokes what the caller presents: the access token (if still valid) and the refresh family (if any). */
   void logout(Jwt accessToken, String rawRefresh, RequestInfo request) {
-    UUID userId = UUID.fromString(accessToken.getSubject());
     Instant now = clock.instant();
     tx.executeWithoutResult(s -> {
-      Instant exp = accessToken.getExpiresAt() == null ? now.plus(Duration.ofMinutes(15)) : accessToken.getExpiresAt();
-      revokedTokens.revoke(accessToken.getId(), userId, exp);
+      UUID userId = accessToken == null ? null : UUID.fromString(accessToken.getSubject());
+      if (accessToken != null) {
+        Instant exp = accessToken.getExpiresAt() == null ? now.plus(Duration.ofMinutes(15)) : accessToken.getExpiresAt();
+        revokedTokens.revoke(accessToken.getId(), userId, exp);
+      }
       boolean refreshRevoked = false;
       if (rawRefresh != null && !rawRefresh.isBlank()) {
         var row = refreshTokens.findForUpdate(rawRefresh).orElse(null);
-        if (row != null && row.userId().equals(userId)) {
+        // With an access token, the refresh token must belong to the same user; without one, the refresh token
+        // itself is the proof (whoever holds it can end that session).
+        if (row != null && (userId == null || row.userId().equals(userId))) {
           refreshTokens.revokeFamily(row.familyId(), now);
           refreshRevoked = true;
+          userId = row.userId();
         }
       }
-      List<String> roles = accessToken.getClaimAsStringList("roles");
+      if (userId == null) {
+        return; // nothing valid presented: just clear cookies
+      }
+      List<String> roles = accessToken == null ? null : accessToken.getClaimAsStringList("roles");
       ActorType actor = roles != null && roles.contains(Roles.ADMIN) ? ActorType.ADMIN : ActorType.USER;
-      audit.record(userId, actor, "LOGOUT", request, Map.of("refreshFamilyRevoked", refreshRevoked));
+      audit.record(userId, actor, "LOGOUT", request, Map.of("refreshFamilyRevoked", refreshRevoked,
+          "accessTokenRevoked", accessToken != null));
     });
   }
 

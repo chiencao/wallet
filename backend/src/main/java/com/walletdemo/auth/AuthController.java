@@ -44,8 +44,12 @@ class AuthController {
   private final IpRateLimiter loginLimiter = new IpRateLimiter(ATTEMPTS_PER_MINUTE);
   private final IpRateLimiter signupLimiter = new IpRateLimiter(ATTEMPTS_PER_MINUTE);
 
-  AuthController(AuthService auth, AppProperties props) {
+  private final org.springframework.security.oauth2.jwt.JwtDecoder jwtDecoder;
+
+  AuthController(AuthService auth, AppProperties props,
+      org.springframework.security.oauth2.jwt.JwtDecoder walletJwtDecoder) {
     this.auth = auth;
+    this.jwtDecoder = walletJwtDecoder;
     this.secureCookies = props.security().cookieSecure();
     this.accessTtl = props.security().jwt().accessTtl();
     this.refreshTtl = props.security().jwt().refreshTtl();
@@ -87,9 +91,20 @@ class AuthController {
   }
 
   @PostMapping("/api/auth/logout")
-  ResponseEntity<Void> logout(Authentication authentication,
+  ResponseEntity<Void> logout(@CookieValue(name = AuthCookies.ACCESS, required = false) String accessToken,
       @CookieValue(name = AuthCookies.REFRESH, required = false) String refreshToken, HttpServletRequest request) {
-    auth.logout(CurrentUser.jwt(authentication), refreshToken, RequestInfo.of(request));
+    // Public on purpose: after 15 idle minutes the access cookie is gone, but the refresh family must still be
+    // revoked, or the session silently comes back (found by the independent review). The access token, if still
+    // valid, is revoked too; an expired or already-revoked one needs nothing.
+    org.springframework.security.oauth2.jwt.Jwt access = null;
+    if (accessToken != null && !accessToken.isBlank()) {
+      try {
+        access = jwtDecoder.decode(accessToken);
+      } catch (org.springframework.security.oauth2.jwt.JwtException ignored) {
+        // expired, revoked or forged: nothing to revoke
+      }
+    }
+    auth.logout(access, refreshToken, RequestInfo.of(request));
     return ResponseEntity.noContent()
         .header(HttpHeaders.SET_COOKIE, AuthCookies.clearAccess(secureCookies).toString())
         .header(HttpHeaders.SET_COOKIE, AuthCookies.clearRefresh(secureCookies).toString())

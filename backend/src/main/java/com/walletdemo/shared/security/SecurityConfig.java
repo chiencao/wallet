@@ -84,8 +84,9 @@ public class SecurityConfig {
             .accessDeniedHandler(ProblemAuthHandlers.forbidden()))
         .authorizeHttpRequests(a -> a
             .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
-            .requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login", "/api/auth/refresh").permitAll()
-            .requestMatchers("/api/me", "/api/auth/logout").authenticated()
+            .requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login", "/api/auth/refresh",
+                "/api/auth/logout").permitAll()
+            .requestMatchers("/api/me").authenticated()
             .requestMatchers("/api/admin/**").hasRole(Roles.ADMIN)
             .anyRequest().hasRole(Roles.USER))
         .exceptionHandling(e -> e.authenticationEntryPoint(ProblemAuthHandlers.unauthorized())

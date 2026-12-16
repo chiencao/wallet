@@ -24,7 +24,7 @@ public class AccessCookieFilter extends OncePerRequestFilter {
 
   /** Public auth endpoints never need the access token; a stale one must not block sign-in or refresh. */
   private static final java.util.Set<String> PUBLIC_AUTH_PATHS =
-      java.util.Set.of("/api/auth/signup", "/api/auth/login", "/api/auth/refresh");
+      java.util.Set.of("/api/auth/signup", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout");
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {

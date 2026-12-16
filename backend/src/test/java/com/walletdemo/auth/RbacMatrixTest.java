@@ -63,7 +63,7 @@ class RbacMatrixTest {
       new Endpoint(HttpMethod.POST, "/api/auth/signup", "{}", PUBLIC),
       new Endpoint(HttpMethod.POST, "/api/auth/login", "{bad", PUBLIC),
       new Endpoint(HttpMethod.POST, "/api/auth/refresh", null, PUBLIC),
-      new Endpoint(HttpMethod.POST, "/api/auth/logout", null, SIGNED_IN),
+      new Endpoint(HttpMethod.POST, "/api/auth/logout", null, PUBLIC), // works without a valid access token
       new Endpoint(HttpMethod.GET, "/api/me", null, SIGNED_IN),
       // Wallet user API: money (USER only; ADMIN has no money-moving endpoints).
       new Endpoint(HttpMethod.GET, "/api/wallet", null, USER_ONLY),

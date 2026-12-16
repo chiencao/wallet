@@ -102,6 +102,20 @@ public class ReconciliationItemResolver {
     Account wallet = ledgerQueries.walletByVaNumber(va).filter(Account::isUserWallet)
         .orElseThrow(() -> ApiException.unprocessable("wallet-not-found", "Wallet not found",
             "No wallet has the virtual account " + va + "."));
+    // A virtual account opened after the bank transfer belongs to someone who did not send that money (the VA was
+    // unassigned when the bank booked it): never credit them (found by the independent review). Such money needs a
+    // suspense account and a manual move: listed as future work; MARK_RESOLVED records the decision meanwhile.
+    String bankCreatedAt = item.details() != null && item.details().hasNonNull("bankCreatedAt")
+        ? item.details().get("bankCreatedAt").asString() : null;
+    if (bankCreatedAt != null) {
+      boolean walletIsNewer = jdbc.sql("SELECT created_at > CAST(:t AS timestamptz) FROM wallet.accounts WHERE id = :id")
+          .param("t", bankCreatedAt).param("id", wallet.id()).query(Boolean.class).single();
+      if (walletIsNewer) {
+        throw ApiException.unprocessable("wallet-opened-after-transfer", "Wallet opened after the transfer",
+            "Virtual account " + va + " was assigned after the bank booked this transfer, so its current owner did "
+                + "not send it. Mark the item resolved and handle the funds manually.");
+      }
+    }
     return ledger.post(JournalCommand.bankDeposit(item.bankReference(), ledgerQueries.bankSettlement().id(),
         wallet.id(), item.bankAmountMinor(), adminId, DEPOSIT_MEMO));
   }

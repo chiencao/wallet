@@ -121,6 +121,13 @@ public class LedgerService {
     if (locked.size() != ids.size()) {
       throw new IllegalArgumentException("unknown account in journal entry");
     }
+    // Re-check the idempotency anchor now that we hold the locks: a concurrent request with the same key may have
+    // committed while we waited. Without this, the retry would see the reduced balance and wrongly fail with
+    // insufficient-funds instead of replaying the first result (found by the independent review).
+    Optional<PostedEntry> committedMeanwhile = findExisting(c);
+    if (committedMeanwhile.isPresent()) {
+      return committedMeanwhile.get();
+    }
 
     Map<UUID, Long> newBalances = new HashMap<>();
     for (Leg leg : c.legs()) {

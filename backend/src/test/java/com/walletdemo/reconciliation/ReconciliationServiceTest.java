@@ -201,6 +201,21 @@ class ReconciliationServiceTest extends ReconciliationTestBase {
   }
 
   @Test
+  void aRunStartedBeforeTheDayEndedIsRedoneByTheScheduledRun() {
+    // Admin "Run now" for an unfinished day (today) only sees part of it; the nightly run must not keep that result.
+    LocalDate today = LocalDate.now(java.time.ZoneOffset.UTC);
+    jdbc.sql("UPDATE wallet.reconciliation_runs SET superseded = true WHERE business_date = :d AND NOT superseded")
+        .param("d", today).update(); // other tests may have run today already
+    when(bank.fetchStatement(today)).thenAnswer(i -> statement(today, correctClosing(today)));
+
+    RunSummary partial = service.run(today, Trigger.MANUAL, null);
+    RunSummary nightly = service.run(today, Trigger.SCHEDULED, null);
+
+    assertThat(nightly.id()).isNotEqualTo(partial.id());
+    assertThat(runs.run(partial.id()).orElseThrow().superseded()).isTrue();
+  }
+
+  @Test
   void concurrentTriggersThroughTheLockProduceOneRun() throws Exception {
     LocalDate day = LocalDate.of(2001, 3, 10);
     when(bank.fetchStatement(day)).thenAnswer(i -> {
