@@ -69,7 +69,7 @@ instance. The Dockerfile is multi-stage (node → frontend build, maven → jar,
   `["ADMIN"]`), `jti`, `iat`, `exp`. Public key at `/.well-known/jwks.json`.
 - **Refresh token:** 256-bit random, opaque, stored as SHA-256 hash, 7 days, **rotated on every use**; reuse of a rotated
   token revokes the whole family.
-- Both in cookies: `HttpOnly; Secure; SameSite=Strict; Path` scoped (`/api` and `/api/auth/refresh`). Never in
+- Both in cookies: `HttpOnly; Secure; SameSite=Strict; Path` scoped (access: `/api`, refresh: `/api/auth`). Never in
   localStorage. CSRF token (`XSRF-TOKEN` cookie → `X-XSRF-TOKEN` header) as defense in depth.
 - **Logout:** deletes the refresh token family and inserts the access token's `jti` into `revoked_tokens` (until `exp`).
   Every request checks `jti` (Caffeine cache, 30 s, in front of the table). Trade-off documented: instant revocation costs a
@@ -193,8 +193,8 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 **Wallet user API**
 | Method & path | Body / query | Response |
 |---|---|---|
-| POST /api/auth/signup | `{email, displayName, password}` | 201 `{user}` + cookies (role USER, wallet + VA created) |
-| POST /api/auth/login | `{email, password}` | 200 `{user:{id,email,displayName,role}}` + cookies; 401 generic; 429 |
+| POST /api/auth/signup | `{email, displayName, password}` | 201 `{user}` + cookies (role USER, wallet + VA created); 400 validation; 409 email-taken; 429 |
+| POST /api/auth/login | `{email, password}` | 200 `{user:{id,email,displayName,role}}` + cookies; 401 generic; 423 account-locked (5 failures, 15 min); 429 |
 | POST /api/auth/refresh | (refresh cookie) | 204 + new cookies; 401 |
 | POST /api/auth/logout | | 204, cookies cleared, tokens revoked |
 | GET /api/me | | `{id, email, displayName, role}` |

@@ -22,6 +22,16 @@ import org.springframework.web.util.WebUtils;
  */
 public class AccessCookieFilter extends OncePerRequestFilter {
 
+  /** Public auth endpoints never need the access token; a stale one must not block sign-in or refresh. */
+  private static final java.util.Set<String> PUBLIC_AUTH_PATHS =
+      java.util.Set.of("/api/auth/signup", "/api/auth/login", "/api/auth/refresh");
+
+  @Override
+  protected boolean shouldNotFilter(HttpServletRequest request) {
+    String path = request.getRequestURI().substring(request.getContextPath().length());
+    return "POST".equals(request.getMethod()) && PUBLIC_AUTH_PATHS.contains(path);
+  }
+
   @Override
   protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
