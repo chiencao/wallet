@@ -21,3 +21,6 @@ Thumbs.db
 # Playwright
 e2e/test-results/
 e2e/playwright-report/
+
+# Claude Code agent worktrees and local settings
+.claude/
