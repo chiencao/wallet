@@ -1,10 +1,15 @@
 <!-- nexxo-fp: bda5d9ba -->
 # Wallet platform
 
-A USD wallet on a double-entry ledger, with a simulated bank (top-ups, statements) and a simulated shop (checkout),
-built for the Nexxo "Technical Lead, Core Technology" take-home test (topic 01 Wallet).
+A USD wallet on a **double-entry ledger**, with a simulated **bank** (top-ups, statements) and a simulated **shop**
+(checkout), a **daily reconciliation** job with email alerts, and an **admin** site for reconciliation and
+transaction investigation. Built for the Nexxo "Technical Lead, Core Technology" test, topic **01 Wallet**, AI-first:
+agents wrote the code, I scoped, directed, reviewed and decided.
 
-> 🚧 Work in progress: Phase 0 (foundation) is done. This README is completed in Phase 2.
+- **Live demo:** _TBD (Render + Neon; see [docs/deploy.md](docs/deploy.md))._ The free instance sleeps after 15 idle
+  minutes: the first request then takes about a minute.
+- **Demo accounts** (also on the portal page): `alice@demo.local`, `bob@demo.local`, `seller@demo.local`,
+  `admin@demo.local`, password `DemoPass-2026!`. Public demo data. You can also sign up.
 
 ## Run it (one command)
 
@@ -12,30 +17,181 @@ built for the Nexxo "Technical Lead, Core Technology" take-home test (topic 01 W
 docker compose up --build
 ```
 
-Open http://localhost:8080 (portal with links to Bank, Shop, Wallet). Alert emails: http://localhost:8025.
-Demo accounts and password are shown on the portal page. Only Docker is needed.
+Open http://localhost:8080 (portal → Bank, Shop, Wallet). Alert emails: http://localhost:8025 (Mailpit).
+Only Docker is needed: keys and secrets are generated on first start into a Docker volume (nothing secret in the repo).
 
-Two instances behind a load balancer (shows the daily job runs on one only):
-`docker compose --profile ha up --build` → http://localhost:8088
+| Also | Command |
+|---|---|
+| Backend tests (Testcontainers) | `cd backend && ./mvnw verify` |
+| Frontend tests + build | `cd frontend && npm ci && npm test && npm run build` |
+| End-to-end (Playwright, in Docker) | see [e2e/README.md](e2e/README.md) |
+| Two instances, job runs once | `bash scripts/ha-demo.sh` (nginx on :8088 in front of two app instances) |
 
-## Live demo
+## Try this (5 minutes)
 
-_TBD (Render + Neon)._
+1. **Pay at the shop**: Shop → *Pay with Wallet* → sign in as Alice → *Pay* → back on the shop: "Order paid ✓".
+2. **Seller income**: sign in as `seller@demo.local` → the payment is in Activity.
+3. **Top up**: Wallet dashboard → *Top up at bank* (virtual account pre-filled) → amount → *Top up*: the bank sends a
+   signed webhook and the balance updates.
+4. **Break it**: at the bank pick *Simulate problems → Don't send webhook* and top up again: the bank has the money,
+   the wallet does not.
+5. **Catch it**: sign in as admin → *Run now* for today → the run shows `MISSING_IN_WALLET` and a balance mismatch;
+   an alert email arrives in Mailpit.
+6. **Fix it**: open the run → *Post missing deposit* (note required) → re-run: **CLEAN**. *Investigation* shows the
+   full timeline of any transaction (postings, raw webhook, payment intent, audit events).
 
-## Scope, decisions, security, trade-offs
+## Scope
 
-_TBD. See [docs/design.md](docs/design.md) for the full design._
+The brief asks for balances, transfers and history on a double-entry ledger. I scoped it as the smallest
+**realistic** wallet: money has to come from somewhere (a bank), go somewhere (a merchant), and be checked every day
+(reconciliation), because these are the core primitives of the role.
 
-## How the agents were run and checked
+| In | Out (next steps) |
+|---|---|
+| Sign up / sign in / sign out, USER and ADMIN roles | Passkeys, MFA, email verification, password reset |
+| One USD wallet per user, P2P transfers with memo, history, detail with ledger lines | Multi-currency and FX |
+| Bank simulator: top-up to a virtual account, signed webhooks, statement API, chaos switches | Real bank rails, withdrawals/payouts |
+| Shop simulator: seeded cart, merchant API, hosted pay page | Refunds, partial captures, shop webhooks |
+| Daily reconciliation (single instance), email alert, admin repair | Suspense account for unmatched money, 4-eyes approval |
+| Admin: reconciliation dashboard, transaction investigation | Back-office user management, KYC/AML limits |
 
-- Agent rules: [AGENTS.md](AGENTS.md) (copied from the brief); project context: [CLAUDE.md](CLAUDE.md).
-- Every finished task has a log in [agent-log/](agent-log/).
-- Evals: `backend` tests (`sh backend/mvnw -f backend/pom.xml verify`), `scripts/check-fingerprints.sh`,
-  `scripts/check-commit-trailers.sh`, CI in `.github/workflows/ci.yml`.
+This is larger than the brief's "3–4 hours" guide on purpose; the extra pieces are where wallet bugs usually hide
+(external money in, reconciliation, idempotent retries across systems), so I preferred to show them working.
+
+## Architecture
+
+One Spring Boot app (Java 25, Spring Boot 4.1.3) and one Postgres, deployed once: a **modular monolith**.
+
+```
+┌──────────────────────────── one deployable ─────────────────────────────┐
+│ portal (/)     bank (/bank, Thymeleaf + API)     shop (/shop, Thymeleaf) │
+│ wallet API (/api/**)  +  wallet SPA (/wallet/**, React)                  │
+│ Postgres schemas:  wallet  ·  bank  ·  shop   (each owned by one module) │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- The bank and the shop are "outside systems": they talk to the wallet **only over HTTP**, with their own
+  credentials, never through Java classes or each other's tables. An ArchUnit test enforces the boundaries, so
+  splitting them into separate services is configuration only.
+- One Flyway instance per schema, plain SQL with `JdbcClient` (no ORM: locking and constraints are explicit).
+- Frontend: React + Vite + TypeScript + TanStack Query + Tailwind, served by Spring Boot from the same origin
+  (no CORS; cookies just work). Bank, shop and portal are small server-rendered pages.
+- Full design: [docs/design.md](docs/design.md).
+
+## Money handling
+
+- **No floating point.** Amounts are `long` cents in Java, `BIGINT` in SQL, integer `amountMinor` in JSON. User input
+  like "25.50" is parsed with string logic on both server and client.
+- **Double entry.** Every movement is one journal entry with ≥ 2 postings that sum to 0, checked in code **and** by a
+  deferred database trigger. `BANK_SETTLEMENT` mirrors the money held at the bank; all balances sum to 0.
+- **Record of every change.** Journal entries, postings, audit events and raw bank webhooks are **append-only**
+  (triggers reject UPDATE/DELETE). Corrections are new entries. Each posting stores the balance after it.
+- **Concurrency.** Accounts are locked `SELECT … FOR UPDATE` in ascending id order (no deadlocks); a user wallet can
+  never go below 0 (also a `CHECK`). Tested with 100 concurrent opposite transfers and 60 concurrent drains.
+- **Safe retries.**
+  - Transfers and payment intents need an `Idempotency-Key`; same key + same body returns the first result, a
+    different body is 422. The key is checked again after the locks are taken, so a concurrent retry replays
+    instead of failing.
+  - Bank deposits are idempotent on the bank reference, payments on the payment intent, webhooks on the event id.
+  - The UI creates the key once per user action and keeps it on retry; a double-click sends once.
+
+## Authentication
+
+**Choice: email + password.** Everyone can use it on any device, it needs no email provider (sign-up must work for
+reviewers immediately), and it lets me show careful credential handling. Passkeys are the next step (see below).
+
+| What | How | Why |
+|---|---|---|
+| Password storage | **Argon2id**, m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte hash (OWASP minimum) | memory-hard: GPU guessing is expensive |
+| Password policy | 12–128 chars, common-password blocklist, no composition rules (NIST SP 800-63B) | simple for users, strong enough |
+| Guessing | per-IP rate limit, 5 failures → 15-minute lock, unknown emails cost one Argon2 check too, at most 4 hashes at once | limits online guessing and memory use |
+| Access token | **JWT signed ES256** (ECDSA P-256), 15 min, claims `sub`, `roles`, `jti` | role in the token for RBAC; asymmetric: public key at `/.well-known/jwks.json` |
+| Refresh token | 256-bit random, stored only as SHA-256, 7 days, **rotated on every use**; reuse of an old one revokes the family | stolen refresh tokens are detected |
+| Storage in the browser | both in `HttpOnly; Secure; SameSite=Strict` cookies, narrow paths, never in localStorage; CSRF token as well | JavaScript (XSS) cannot read tokens |
+| Logout | revokes the refresh family and denylists the access token's `jti` (checked on every request, 30 s local cache) | immediate revocation |
+| RBAC | URL rules per caller type + method security + ownership checks; test matrix of 22 endpoints × 5 callers | |
+
+**Trade-offs.** Checking the `jti` denylist on every request gives up part of "stateless JWT" for instant
+revocation. Sign-up returns 409 for a taken email and lockout returns 423, so emails can be enumerated (rate-limited;
+fixing it needs email verification). Anyone can lock an account for 15 minutes. Logout ends the current session; other
+sessions' access tokens live up to 15 minutes. The demo password is public by design.
+
+**With more time:** passkeys (WebAuthn) as the primary sign-in, TOTP/WebAuthn MFA for admins, email verification and
+reset, a shared rate-limit store (Redis/Postgres) across instances, session list with "sign out everywhere".
+
+### Bank integration security
+
+- **Wallet → Bank:** OAuth 2.0 client credentials with **`private_key_jwt`** (RFC 7523), the Open Banking / FAPI
+  pattern. The wallet signs a 60-second ES256 client assertion with its private key; the bank verifies it with the
+  registered public key, rejects a reused `jti`, checks audience and scopes, and returns a 5-minute access token.
+  No shared secret crosses the network. mTLS is skipped because the host terminates TLS at its proxy.
+- **Bank → Wallet:** webhooks signed with **HMAC-SHA256** over `timestamp.rawBody` (`Bank-Signature: t=…,v1=…`),
+  verified in constant time with a ±5-minute window; every request is stored (invalid ones rate-limited); the bank
+  retries with backoff.
+- **Shop → Wallet:** merchant API key (`Bearer sk_…`, stored as SHA-256). The shop never trusts the browser redirect:
+  it asks the wallet for the payment status and checks amount and order reference.
+
+## Reconciliation
+
+Daily for the previous UTC day: (1) ledger integrity, (2) bank statement vs wallet deposits by reference
+(`MISSING_IN_WALLET`, `MISSING_IN_BANK`, `AMOUNT_MISMATCH`), (3) bank closing balance vs the wallet's settlement
+balance. Issues → one email to the admin (Brevo HTTP API in production, Mailpit locally).
+
+- **Runs once with many instances:** ShedLock (database lock) plus a unique index on the active run per day.
+  `scripts/ha-demo.sh` fires concurrent triggers through nginx at two instances: both serve requests, one run exists.
+- **Free host sleeps:** a GitHub Actions cron calls the protected `/internal/jobs/reconcile` at 01:05 UTC (wakes the
+  app); the in-app 01:00 job runs when awake; the day is reconciled once either way.
+- **Repair:** *Post missing deposit* uses the same idempotent ledger path as the webhook (keyed on the bank reference),
+  so a late webhook can never double-credit; it is refused if the virtual account was assigned after the transfer.
+
+## How I ran the agents and checked their work
+
+All code was written by Claude Code agents (claude-opus-5-5). Every task has a log in [agent-log/](agent-log/), every
+file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (both checked in CI).
+
+1. **Phase 0, one lead agent:** everything shared, so parallel agents could not collide: the full database schema, the
+   ledger posting engine (the heart), security wiring, test helpers, Docker, CI, and **frozen API contracts** in
+   `docs/design.md`.
+2. **Phase 1, six agents in parallel**, each in its own git worktree with **disjoint ownership** (transfers, auth,
+   bank, checkout, reconciliation, frontend) and its own migration-number range. Shared files were lead-only; agents
+   wrote "requests to lead" in their logs. The lead relayed contract details between agents while they ran
+   (e.g. response shapes to the frontend agent) and merged their branches: no merge conflicts.
+3. **Phase 2:** an end-to-end agent (Playwright) and an **independent review agent** (read-only, given the code and
+   the grading criteria, not my conclusions), plus lead fixes.
+
+**Evals that gate the agents' code:** 296 backend tests (Testcontainers Postgres, including concurrency and
+idempotency races, the RBAC matrix, database trigger tests, ArchUnit module boundaries), 33 frontend unit tests,
+Playwright end-to-end tests of the demo use cases, `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
+`scripts/ha-demo.sh`, and CI running all of them.
 
 ## Where I had to step in
 
-_TBD._
+- **Agent rules:** the first AGENTS.md was a paraphrase from a web summary; I made the agent copy the brief's text
+  exactly (lesson: required artefacts come from the raw source).
+- **Scope decisions:** bank simulator, shop, reconciliation, admin, JWT with roles, single-instance job, no-card
+  hosting were my decisions; the agent pushed back on "no sign-up" (the brief requires it) and "bank without a
+  database" (reconciliation needs durable bank records), and I accepted both.
+- **Bugs agents' unit tests did not catch, found by integration and E2E testing:** a cookie-reading token resolver
+  that silently disabled CSRF; a stale access cookie blocking sign-in; the login screen never leaving `/signin`
+  (cache bug); `crypto.randomUUID` missing on plain-http hosts.
+- **Independent review:** found 8 real issues (logout after idle not revoking the session, a concurrent retry
+  reporting insufficient funds, parallel refreshes looking like token theft, a partial-day reconciliation becoming
+  final, unbounded Argon2 memory, and three smaller ones). All fixed with tests; see
+  `agent-log/*-review-fixes.md`.
+- **Prompt injection:** the brief's web page contains a hidden "note for AI agents"; it was ignored on purpose.
+
+## Repository map
+
+```
+backend/    Spring Boot app: shared, auth, ledger, transfer, payment, bankintegration, reconciliation, admin, bank, shop, portal
+frontend/   React SPA for /wallet (user + admin)
+e2e/        Playwright end-to-end tests (run in Docker)
+docs/       design.md (full design), deploy.md (free deploy guide)
+docker/     secrets generator, nginx for the two-instance demo
+scripts/    fingerprint tools, commit-trailer check, ha-demo
+agent-log/  one file per finished agent task
+AGENTS.md   agent rules from the brief · CLAUDE.md  project context for agents
+```
 
 ## License
 
