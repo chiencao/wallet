@@ -55,6 +55,27 @@ public class GlobalExceptionHandler {
     return problem;
   }
 
+  @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+  ProblemDetail handleUnreadable(Exception e) {
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+        "The request body is missing or is not valid JSON.");
+    problem.setType(type("invalid-json"));
+    problem.setTitle("Invalid request");
+    return problem;
+  }
+
+  @ExceptionHandler({org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+      org.springframework.web.bind.MissingServletRequestParameterException.class})
+  ProblemDetail handleBadParameter(Exception e) {
+    String name = e instanceof org.springframework.web.method.annotation.MethodArgumentTypeMismatchException m
+        ? m.getName() : ((org.springframework.web.bind.MissingServletRequestParameterException) e).getParameterName();
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+        "Parameter '" + name + "' is missing or has the wrong format.");
+    problem.setType(type("invalid-parameter"));
+    problem.setTitle("Invalid request");
+    return problem;
+  }
+
   @ExceptionHandler(IllegalArgumentException.class)
   ProblemDetail handleIllegalArgument(IllegalArgumentException e) {
     ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
