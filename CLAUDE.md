@@ -192,6 +192,6 @@ human stepped in).
 - [x] AGENTS.md copied verbatim from the brief (2026-12-16), fingerprint marker `nexxo-fp:`
 - [x] Final scope agreed: bank simulator, shop, reconciliation, admin, JWT+RBAC, Docker (2026-12-17)
 - [x] Phase 0 scaffold (2026-12-17): 44 backend tests green, docker compose up works
-- [ ] Phase 1 parallel build
+- [x] Phase 1 parallel build (2026-12-17): 6 agents merged; 292 backend + 33 frontend tests; HTTP + browser E2E pass
 - [ ] Phase 2 integrate, review, deploy, README
 - [ ] Hello-world deploy on Render + Neon tested by candidate
