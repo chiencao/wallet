@@ -1,26 +1,53 @@
 // nexxo-fp: cc0bb5b9
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Route, Routes } from 'react-router-dom'
 import { RequireRole } from './auth/RequireRole'
-import { Placeholder } from './components/Placeholder'
+import { AdminLayout, UserLayout } from './components/Layouts'
+import { Activity } from './pages/Activity'
+import { Dashboard } from './pages/Dashboard'
+import { NotFound } from './pages/NotFound'
+import { Pay } from './pages/Pay'
+import { Send } from './pages/Send'
+import { SignIn } from './pages/SignIn'
+import { SignUp } from './pages/SignUp'
+import { TransactionDetail } from './pages/TransactionDetail'
+import { Investigation } from './pages/admin/Investigation'
+import { ReconDashboard } from './pages/admin/ReconDashboard'
+import { RunDetail } from './pages/admin/RunDetail'
 
 // Routes are relative to /wallet/ (BrowserRouter basename). Pages: docs/design.md §8.
 export default function App() {
   return (
     <Routes>
-      <Route path="/signin" element={<Placeholder title="Sign in" />} />
-      <Route path="/signup" element={<Placeholder title="Sign up" />} />
+      <Route path="/signin" element={<SignIn />} />
+      <Route path="/signup" element={<SignUp />} />
 
-      <Route path="/" element={<RequireRole role="USER"><Placeholder title="Dashboard" /></RequireRole>} />
-      <Route path="/send" element={<RequireRole role="USER"><Placeholder title="Send money" /></RequireRole>} />
-      <Route path="/activity" element={<RequireRole role="USER"><Placeholder title="Activity" /></RequireRole>} />
-      <Route path="/activity/:id" element={<RequireRole role="USER"><Placeholder title="Transaction" /></RequireRole>} />
-      <Route path="/pay/:paymentId" element={<RequireRole role="USER"><Placeholder title="Pay" /></RequireRole>} />
+      <Route
+        element={
+          <RequireRole role="USER">
+            <UserLayout />
+          </RequireRole>
+        }
+      >
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/send" element={<Send />} />
+        <Route path="/activity" element={<Activity />} />
+        <Route path="/activity/:id" element={<TransactionDetail />} />
+        <Route path="/pay/:paymentId" element={<Pay />} />
+      </Route>
 
-      <Route path="/admin" element={<RequireRole role="ADMIN"><Placeholder title="Reconciliation" /></RequireRole>} />
-      <Route path="/admin/reconciliation/runs/:id" element={<RequireRole role="ADMIN"><Placeholder title="Reconciliation run" /></RequireRole>} />
-      <Route path="/admin/investigation" element={<RequireRole role="ADMIN"><Placeholder title="Transaction investigation" /></RequireRole>} />
+      <Route
+        element={
+          <RequireRole role="ADMIN">
+            <AdminLayout />
+          </RequireRole>
+        }
+      >
+        <Route path="/admin" element={<ReconDashboard />} />
+        <Route path="/admin/reconciliation/runs/:id" element={<RunDetail />} />
+        <Route path="/admin/investigation" element={<Investigation />} />
+      </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   )
 }
