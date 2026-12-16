@@ -30,6 +30,18 @@
   </table>
   <p>Password for all demo accounts: <code th:text="${demoPassword}">DemoPass-2026!</code> (public demo data).
     You can also sign up for a new account.</p>
+
+  <h2>Try this</h2>
+  <ol class="try-this">
+    <li><strong>Top up:</strong> open <a href="/bank?va=9704000000000001">Demo Bank</a>, enter Alice's virtual account <code>9704000000000001</code>
+      and an amount: the bank sends a signed webhook and the wallet balance goes up.</li>
+    <li><strong>Pay at the shop:</strong> open <a href="/shop">Gadget Hub</a>, click <em>Pay with Wallet</em>, sign in as
+      <code>alice@demo.local</code> and confirm: the shop shows <em>Order paid ✓</em>.</li>
+    <li><strong>See the income:</strong> sign in to the <a href="/wallet/">Wallet</a> as <code>seller@demo.local</code>:
+      the payment is in the balance and the activity list (with its ledger lines).</li>
+    <li><strong>Reconcile:</strong> sign in as <code>admin@demo.local</code>, open the reconciliation dashboard and click
+      <em>Run now</em>; try a bank top-up with "Don't send webhook" first to see a mismatch to investigate.</li>
+  </ol>
 </main>
 </body>
 </html>
