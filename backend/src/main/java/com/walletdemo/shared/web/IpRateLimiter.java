@@ -1,5 +1,5 @@
-// nexxo-fp: fb35ec2e
-package com.walletdemo.auth;
+// nexxo-fp: 236b951d
+package com.walletdemo.shared.web;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -10,7 +10,7 @@ import java.time.Duration;
  * one minute. In-memory means per instance: with N instances an IP gets N× the budget (documented trade-off; a shared
  * store such as Redis or Postgres would fix it). The per-account lockout is the hard limit on password guessing.
  */
-final class IpRateLimiter {
+public final class IpRateLimiter {
 
   private final int capacity;
   private final double tokensPerNano;
@@ -19,13 +19,13 @@ final class IpRateLimiter {
       .maximumSize(100_000)
       .build();
 
-  IpRateLimiter(int perMinute) {
+  public IpRateLimiter(int perMinute) {
     this.capacity = perMinute;
     this.tokensPerNano = perMinute / (double) Duration.ofMinutes(1).toNanos();
   }
 
   /** Takes one token. Returns 0 when allowed, otherwise the seconds to wait before the next attempt (≥ 1). */
-  long tryAcquire(String ip) {
+  public long tryAcquire(String ip) {
     Bucket bucket = buckets.get(ip == null ? "unknown" : ip, k -> new Bucket(capacity, System.nanoTime()));
     synchronized (bucket) {
       long now = System.nanoTime();

@@ -50,6 +50,12 @@ public class BankWebhookService {
 
   public enum Outcome { CREDITED, DUPLICATE, UNKNOWN_ACCOUNT, IGNORED }
 
+  /** Invalid-signature requests allowed per IP per minute, and how much of their body is kept. */
+  static final int INVALID_SIGNATURES_PER_MINUTE = 20;
+  static final int MAX_STORED_INVALID_BODY = 4096;
+  private final com.walletdemo.shared.web.IpRateLimiter invalidSignatureLimiter =
+      new com.walletdemo.shared.web.IpRateLimiter(INVALID_SIGNATURES_PER_MINUTE);
+
   static final String DEPOSIT_COMPLETED = "deposit.completed";
 
   private static final Logger log = LoggerFactory.getLogger(BankWebhookService.class);
@@ -80,7 +86,16 @@ public class BankWebhookService {
   public Outcome handle(String rawBody, String signatureHeader, RequestInfo request) {
     var check = WebhookSignature.verify(signatureHeader, rawBody, secret, clock.instant());
     if (check != WebhookSignature.Result.VALID) {
-      insertEvent(null, rawBody == null ? "" : rawBody, false, null);
+      // Refused requests are kept for the audit trail, but a forger must not be able to flood the table:
+      // per-IP budget for INVALID requests only (the real bank, signing correctly, is never throttled).
+      long retryAfter = invalidSignatureLimiter.tryAcquire(request == null ? null : request.ip());
+      if (retryAfter > 0) {
+        throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "rate-limited", "Too many requests",
+            "Too many invalid webhook requests; retry in " + retryAfter + " s");
+      }
+      String stored = rawBody == null ? "" : rawBody;
+      insertEvent(null, stored.length() > MAX_STORED_INVALID_BODY ? stored.substring(0, MAX_STORED_INVALID_BODY) : stored,
+          false, null);
       log.warn("Bank webhook refused: signature {}", check);
       throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid-signature", "Unauthorized",
           "Bank-Signature is missing, stale or invalid");

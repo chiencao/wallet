@@ -8,6 +8,7 @@ import com.walletdemo.shared.security.AuthCookies;
 import com.walletdemo.shared.security.CurrentUser;
 import com.walletdemo.shared.web.ApiException;
 import com.walletdemo.shared.web.GlobalExceptionHandler;
+import com.walletdemo.shared.web.IpRateLimiter;
 import com.walletdemo.shared.web.RequestInfo;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;

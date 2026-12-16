@@ -1,6 +1,8 @@
 // nexxo-fp: aebc3f39
 package com.walletdemo.auth;
 
+import com.walletdemo.shared.web.IpRateLimiter;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
