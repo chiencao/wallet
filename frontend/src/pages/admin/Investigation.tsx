@@ -4,7 +4,7 @@
 // The timeline renders defensively (any field may be missing) since the admin API is built in parallel.
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { normalizeSearch, normalizeTimeline, pick, timelineId } from '../../api/admin'
 import { api } from '../../api/client'
 import type { SearchResult } from '../../api/types'
@@ -249,6 +249,7 @@ function partiesText(p: unknown): string {
 }
 
 export function Investigation() {
+  const navigate = useNavigate()
   useTitle('Investigation')
   const [params, setParams] = useSearchParams()
   const id = params.get('id') ?? ''
@@ -359,13 +360,15 @@ export function Investigation() {
                 <ul className="-mx-2 divide-y divide-slate-100">
                   {search.data.map((r, i) => {
                     const rid = timelineId(r)
+                    const runLink = r.kind === 'RECONCILIATION_ITEM' && r.id ? `/admin/reconciliation/runs/${r.id}` : ''
                     const selected = rid && rid === id
                     return (
                       <li key={`${rid}-${i}`}>
                         <button
                           type="button"
-                          disabled={!rid}
-                          onClick={() => open(rid)}
+                          disabled={!rid && !runLink}
+                          title={!rid && !runLink ? 'Not posted to the ledger: no timeline' : undefined}
+                          onClick={() => (runLink ? navigate(runLink) : open(rid))}
                           aria-current={selected || undefined}
                           className={`flex w-full items-start justify-between gap-3 rounded-lg px-2 py-3 text-left transition hover:bg-slate-50 disabled:cursor-not-allowed ${
                             selected ? 'bg-indigo-50' : ''

@@ -62,6 +62,9 @@ public class TransactionInvestigation {
     if (results.size() < SEARCH_LIMIT) {
       results.addAll(searchUnpostedWebhooks(like, from, to, amountMinor, SEARCH_LIMIT - results.size()));
     }
+    if (results.size() < SEARCH_LIMIT) {
+      results.addAll(searchOpenReconciliationItems(like, amountMinor, SEARCH_LIMIT - results.size()));
+    }
     return new SearchResponse(List.copyOf(results));
   }
 
@@ -178,6 +181,37 @@ public class TransactionInvestigation {
             instant(rs, "received_at"), rs.getObject("amount_minor", Long.class), null,
             rs.getString("bank_reference"), null, null, "VA " + rs.getString("va_number"),
             rs.getBoolean("signature_valid") ? "NOT_POSTED" : "INVALID_SIGNATURE", rs.getString("event_id")))
+        .list();
+  }
+
+  /**
+   * Reconciliation issues with no wallet record at all (e.g. a bank transfer whose webhook was lost): the only place
+   * such a bank reference exists in the wallet. {@code id} is the run id (the UI links to the run).
+   */
+  private List<SearchResult> searchOpenReconciliationItems(String like, Long amountMinor, int limit) {
+    if (like == null && amountMinor == null) {
+      return List.of();
+    }
+    var where = new ArrayList<String>(List.of("i.journal_entry_id IS NULL", "NOT r.superseded"));
+    Map<String, Object> params = new LinkedHashMap<>();
+    if (like != null) {
+      where.add("i.bank_reference ILIKE :like");
+      params.put("like", like);
+    }
+    if (amountMinor != null) {
+      where.add("i.bank_amount_minor = :amt");
+      params.put("amt", Math.abs(amountMinor));
+    }
+    var spec = jdbc.sql("""
+        SELECT r.id AS run_id, r.started_at, i.kind, i.bank_reference, i.bank_amount_minor, i.status
+        FROM wallet.reconciliation_items i JOIN wallet.reconciliation_runs r ON r.id = i.run_id
+        WHERE """ + " " + String.join(" AND ", where) + " ORDER BY r.started_at DESC LIMIT " + limit);
+    for (var p : params.entrySet()) {
+      spec = spec.param(p.getKey(), p.getValue());
+    }
+    return spec.query((rs, n) -> new SearchResult("RECONCILIATION_ITEM", rs.getObject("run_id", UUID.class),
+            rs.getString("kind"), instant(rs, "started_at"), rs.getObject("bank_amount_minor", Long.class), null,
+            rs.getString("bank_reference"), null, null, null, rs.getString("status"), null))
         .list();
   }
 

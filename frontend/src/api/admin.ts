@@ -98,7 +98,9 @@ export function normalizeSearch(v: unknown): SearchResult[] {
   return asList<SearchResult>(v, 'matches').items.filter(isObj)
 }
 
-export const timelineId = (r: SearchResult) => r.journalEntryId ?? r.id ?? ''
+/** Only posted movements (JOURNAL_ENTRY) have a timeline; unposted intents/webhooks/recon items do not. */
+export const timelineId = (r: SearchResult) =>
+  !r.kind || r.kind === 'JOURNAL_ENTRY' ? (r.journalEntryId ?? r.id ?? '') : (r.journalEntryId ?? '')
 
 /** Item `details` is an object (e.g. {vaNumber, amountMinor, ...}) or a string. */
 export function detailsEntries(details: unknown): [string, unknown][] {
