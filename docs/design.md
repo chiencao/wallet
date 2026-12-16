@@ -56,7 +56,7 @@ One Spring Boot app (Java 25, Spring Boot 4.1.3), one Postgres, deployed once (m
 | `mailpit` | axllent/mailpit | 8025 (UI) | catches alert emails locally |
 | `app` | built from `Dockerfile` | 8080 | the whole platform: open http://localhost:8080 |
 
-`docker compose --profile ha up --build` adds `app2` + `lb` (nginx, port 8081) to show the reconciliation job runs on only one
+`docker compose --profile ha up --build` adds `app2` + `lb` (nginx, port 8088) to show the reconciliation job runs on only one
 instance. The Dockerfile is multi-stage (node → frontend build, maven → jar, JRE runtime), so the host needs only Docker.
 
 ## 3. Authentication and authorization

@@ -1,7 +1,7 @@
 # nexxo-fp: 36795398
 # One command: docker compose up --build   → http://localhost:8080 (portal: Bank, Shop, Wallet)
 # Emails (reconciliation alerts): http://localhost:8025
-# Two instances behind nginx (job runs once): docker compose --profile ha up --build → http://localhost:8081
+# Two instances behind nginx (job runs once): docker compose --profile ha up --build → http://localhost:8088
 name: wallet-platform
 
 services:
@@ -86,7 +86,7 @@ services:
     volumes:
       - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
-      - "8081:80"
+      - "8088:80"
 
 volumes:
   pgdata:

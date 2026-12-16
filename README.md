@@ -16,7 +16,7 @@ Open http://localhost:8080 (portal with links to Bank, Shop, Wallet). Alert emai
 Demo accounts and password are shown on the portal page. Only Docker is needed.
 
 Two instances behind a load balancer (shows the daily job runs on one only):
-`docker compose --profile ha up --build` → http://localhost:8081
+`docker compose --profile ha up --build` → http://localhost:8088
 
 ## Live demo
 

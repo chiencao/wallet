@@ -68,7 +68,7 @@ Full design: `docs/design.md` (scope, architecture, auth, money flows, DB, API c
 | Reconciliation | Daily job (ShedLock, single instance) + GitHub Actions cron trigger + admin "Run now"; email alert | Free host sleeps; job must run once across pods |
 | Email | Brevo HTTP API in production (Render free blocks SMTP); Mailpit locally | Free, no card |
 | Frontend | Wallet user + admin: React + Vite + TS + TanStack Query + React Router + Tailwind. Portal, bank, shop: Thymeleaf | Effort goes to the wallet |
-| Run locally | `docker compose up --build` → http://localhost:8080 (app, postgres, mailpit :8025, one-shot secrets generator); `--profile ha` adds app2 + nginx :8081 | One command; host needs only Docker |
+| Run locally | `docker compose up --build` → http://localhost:8080 (app, postgres, mailpit :8025, one-shot secrets generator); `--profile ha` adds app2 + nginx :8088 | One command; host needs only Docker |
 | Deploy (free, **no credit card**) | Render free web service (Docker; 512 MB, 0.1 CPU, sleeps 15 min, ~1 min wake) + Neon free Postgres + Brevo + GitHub Actions cron | All free without a card; JVM tuned small (`-XX:MaxRAMPercentage=70`, Hikari ≤5) |
 | License | MIT | |
 
