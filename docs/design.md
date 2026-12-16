@@ -101,7 +101,10 @@ No shared secret crosses the network. mTLS is skipped because the host terminate
 ### Bank → Wallet (webhooks)
 HMAC-SHA256 over `timestamp + "." + rawBody`, header `Bank-Signature: t=<unix>,v1=<hex>`. The wallet compares in
 constant time, accepts only timestamps within ±5 min, stores the raw event, ignores duplicate `eventId`, and answers 2xx.
-The bank retries 3× with backoff (1 s, 5 s, 25 s).
+The bank retries 3× with backoff (1 s, 5 s, 25 s; up to 4 attempts). Event id = `evt_<reference>` (a
+duplicate or resend carries the same id). A webhook for an unknown VA is stored and answered 202 without crediting
+(reconciliation reports it as MISSING_IN_WALLET). Events with a bad signature are stored with `event_id` NULL and
+`signature_valid = false`, so a forger cannot use up a real event id; the endpoint should be rate-limited.
 
 ## 4. Money flows (double entry, signed cents, every entry sums to 0)
 
