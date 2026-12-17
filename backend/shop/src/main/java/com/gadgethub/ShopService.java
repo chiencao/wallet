@@ -3,24 +3,33 @@ package com.gadgethub;
 
 import com.gadgethub.ShopStore.CartLine;
 import com.gadgethub.ShopStore.Order;
-import com.gadgethub.WalletMerchantClient.CreateIntentRequest;
-import com.gadgethub.WalletMerchantClient.IntentStatus;
+import com.gadgethub.ShopStore.Checkout;
+import com.gadgethub.WalletMerchantClient.Payment;
+import com.gadgethub.WalletMerchantClient.PaymentRequest;
+import com.gadgethub.WalletMerchantClient.Token;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 /**
- * Gadget Hub checkout: create an order, ask the wallet for a payment intent over HTTP, send the customer to the
- * wallet pay page; on return, never trust the redirect: ask the wallet for the intent status.
+ * Gadget Hub checkout, "Pay with Wallet" as an OAuth client (authorization code + PKCE): create an order with a random
+ * state and PKCE verifier, push the payment to the wallet (PAR), send the customer to the wallet to sign in and
+ * approve; on return, match the order by state, redeem the code with the verifier and charge with the token. The
+ * redirect itself proves nothing: the order is PAID only when the wallet's charge answer matches it.
  */
 @Service
 public class ShopService {
 
-  public enum ReturnState { PAID, NOT_COMPLETED, UNVERIFIED }
+  public enum ReturnState { PAID, NOT_COMPLETED, CANCELLED, NO_FUNDS, UNVERIFIED }
 
   public record ReturnResult(ReturnState state, Order order) {}
 
@@ -69,7 +78,7 @@ public class ShopService {
   }
 
   /**
-   * Creates a PENDING order and its wallet payment intent; returns the wallet checkout URL.
+   * Creates a PENDING order, pushes its payment to the wallet and returns the wallet URL the browser goes to.
    *
    * @throws WalletMerchantClient.WalletUnavailableException when the wallet call fails (order stays PENDING)
    */
@@ -77,46 +86,86 @@ public class ShopService {
     long total = total(store.cart());
     UUID orderId = UUID.randomUUID();
     String orderRef = newOrderRef();
-    store.createOrder(orderId, orderRef, total);
-    // The order id doubles as the Idempotency-Key: retrying this order's call cannot create a second intent.
-    var intent = wallet.createIntent(orderId,
-        new CreateIntentRequest(total, "USD", orderRef, props.baseUrl() + "/return"));
-    store.setWalletPaymentId(orderId, intent.id());
-    return intent.checkoutUrl();
+    String state = randomToken();
+    String verifier = randomToken(); // 43 characters: RFC 7636 code_verifier
+    store.createOrder(orderId, orderRef, total, state, verifier);
+    // The order id doubles as the Idempotency-Key: retrying this order's call cannot create a second payment.
+    String requestUri = wallet.pushAuthorization(orderId,
+        new PaymentRequest(state, codeChallenge(verifier), total, orderRef));
+    return props.walletPublicUrl() + "/oauth2/authorize?client_id=" + enc(props.clientId())
+        + "&request_uri=" + enc(requestUri);
   }
 
-  public ReturnResult handleReturn(String paymentIdParam) {
-    Optional<Order> found = parseUuid(paymentIdParam).flatMap(store::byWalletPaymentId);
+  /** The wallet sent the customer back with {@code code} (approved) or {@code error} (declined), and our state. */
+  public ReturnResult handleReturn(String code, String state, String error) {
+    Optional<Checkout> found = state == null ? Optional.empty() : store.checkoutByState(state);
     if (found.isEmpty()) {
-      return new ReturnResult(ReturnState.NOT_COMPLETED, null); // not one of our orders: do not call the wallet
+      return new ReturnResult(ReturnState.NOT_COMPLETED, null); // not one of our checkouts: do not call the wallet
     }
-    Order order = found.get();
+    Order order = found.get().order();
     if ("PAID".equals(order.status())) {
       return new ReturnResult(ReturnState.PAID, order);
     }
-    IntentStatus intent;
+    if (error != null || code == null) {
+      return new ReturnResult(ReturnState.CANCELLED, order);
+    }
     try {
-      intent = wallet.getIntent(order.walletPaymentId());
+      Token token = wallet.redeemCode(code, found.get().codeVerifier());
+      store.setWalletPaymentId(order.id(), token.paymentId());
+      return settle(order, wallet.charge(token.access_token()));
+    } catch (WalletMerchantClient.WalletRejectedException e) {
+      if ("insufficient-funds".equals(e.code())) {
+        return new ReturnResult(ReturnState.NO_FUNDS, order);
+      }
+      // E.g. the page was reloaded and the code is spent: ask the wallet for the payment itself.
+      return recheck(store.byId(order.id()).orElseThrow());
     } catch (WalletMerchantClient.WalletUnavailableException e) {
       return new ReturnResult(ReturnState.UNVERIFIED, order);
     }
-    boolean matches = intent.amountMinor() == order.totalMinor() && order.orderRef().equals(intent.orderRef());
-    if ("SUCCEEDED".equals(intent.status()) && matches) {
+  }
+
+  private ReturnResult recheck(Order order) {
+    if (order.walletPaymentId() == null) {
+      return new ReturnResult(ReturnState.NOT_COMPLETED, order);
+    }
+    try {
+      return settle(order, wallet.getPayment(order.walletPaymentId()));
+    } catch (RuntimeException e) {
+      return new ReturnResult(ReturnState.UNVERIFIED, order);
+    }
+  }
+
+  /** PAID only when the wallet says SUCCEEDED for exactly this order's amount and reference. */
+  private ReturnResult settle(Order order, Payment payment) {
+    boolean matches = payment.amountMinor() == order.totalMinor() && order.orderRef().equals(payment.orderRef());
+    if ("SUCCEEDED".equals(payment.status()) && matches) {
       store.markPaid(order.id(), clock.instant());
       return new ReturnResult(ReturnState.PAID, store.byId(order.id()).orElseThrow());
     }
-    if ("EXPIRED".equals(intent.status())) {
+    if ("EXPIRED".equals(payment.status())) {
       store.markExpired(order.id());
     }
     return new ReturnResult(ReturnState.NOT_COMPLETED, store.byId(order.id()).orElseThrow());
   }
 
-  private static Optional<UUID> parseUuid(String value) {
+  static String randomToken() {
+    byte[] bytes = new byte[32];
+    RANDOM.nextBytes(bytes);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+  }
+
+  /** PKCE S256: BASE64URL(SHA-256(verifier)). */
+  static String codeChallenge(String verifier) {
     try {
-      return value == null ? Optional.empty() : Optional.of(UUID.fromString(value.strip()));
-    } catch (IllegalArgumentException e) {
-      return Optional.empty();
+      byte[] hash = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+      return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
+  }
+
+  private static String enc(String value) {
+    return URLEncoder.encode(value, StandardCharsets.UTF_8);
   }
 
   static String newOrderRef() {

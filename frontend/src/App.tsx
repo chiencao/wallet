@@ -5,7 +5,7 @@ import { AdminLayout, UserLayout } from './components/Layouts'
 import { Activity } from './pages/Activity'
 import { Dashboard } from './pages/Dashboard'
 import { NotFound } from './pages/NotFound'
-import { Pay } from './pages/Pay'
+import { Consent } from './pages/Consent'
 import { Send } from './pages/Send'
 import { SignIn } from './pages/SignIn'
 import { SignUp } from './pages/SignUp'
@@ -20,6 +20,7 @@ export default function App() {
     <Routes>
       <Route path="/signin" element={<SignIn />} />
       <Route path="/signup" element={<SignUp />} />
+      <Route path="/consent" element={<Consent />} />
 
       <Route
         element={
@@ -32,7 +33,6 @@ export default function App() {
         <Route path="/send" element={<Send />} />
         <Route path="/activity" element={<Activity />} />
         <Route path="/activity/:id" element={<TransactionDetail />} />
-        <Route path="/pay/:paymentId" element={<Pay />} />
       </Route>
 
       <Route

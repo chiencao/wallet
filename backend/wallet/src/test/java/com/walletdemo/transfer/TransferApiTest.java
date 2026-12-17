@@ -338,8 +338,9 @@ class TransferApiTest {
     data.fund(customer, 5_000);
     UUID merchant = UUID.randomUUID();
     jdbc.sql("""
-            INSERT INTO wallet.merchants (id, name, seller_user_id, api_key_hash, allowed_return_url_prefix)
-            VALUES (:id, 'Test Shop', :seller, :hash, 'http://localhost/')""")
+            INSERT INTO wallet.merchants (id, name, seller_user_id, client_secret_hash, allowed_return_url_prefix,
+              client_id, redirect_uri)
+            VALUES (:id, 'Test Shop', :seller, :hash, 'http://localhost/', :id::text, 'http://localhost/return')""")
         .param("id", merchant).param("seller", seller.id()).param("hash", Hashing.sha256Hex(merchant.toString()))
         .update();
     UUID intent = UUID.randomUUID();

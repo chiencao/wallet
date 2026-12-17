@@ -8,7 +8,6 @@ import com.walletdemo.shared.security.AuthCookies;
 import com.walletdemo.shared.security.CurrentUser;
 import com.walletdemo.shared.web.ApiException;
 import com.walletdemo.shared.web.GlobalExceptionHandler;
-import com.walletdemo.shared.web.IpRateLimiter;
 import com.walletdemo.shared.web.RequestInfo;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
@@ -21,58 +20,31 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Wallet user auth API (docs/design.md §6). Tokens travel only in HttpOnly cookies, never in response bodies. */
+/**
+ * Wallet web app session API (docs/design.md §6): refresh, logout, me. Sign-in and sign-up happen on the
+ * authorization server ({@code oauth} package, code + PKCE). Tokens travel only in HttpOnly cookies, never in bodies.
+ */
 @RestController
 class AuthController {
 
-  /** Sign-in attempts per IP per minute (login and sign-up have separate buckets). */
-  static final int ATTEMPTS_PER_MINUTE = 10;
-
-  record SignupRequest(String email, String displayName, String password) {}
-
-  record LoginRequest(String email, String password) {}
-
-  record UserResponse(UserView user) {}
-
   private final AuthService auth;
+  private final SsoSessions ssoSessions;
   private final boolean secureCookies;
   private final Duration accessTtl;
   private final Duration refreshTtl;
-  private final IpRateLimiter loginLimiter = new IpRateLimiter(ATTEMPTS_PER_MINUTE);
-  private final IpRateLimiter signupLimiter = new IpRateLimiter(ATTEMPTS_PER_MINUTE);
 
   private final org.springframework.security.oauth2.jwt.JwtDecoder jwtDecoder;
 
-  AuthController(AuthService auth, AppProperties props,
+  AuthController(AuthService auth, SsoSessions ssoSessions, AppProperties props,
       org.springframework.security.oauth2.jwt.JwtDecoder walletJwtDecoder) {
     this.auth = auth;
+    this.ssoSessions = ssoSessions;
     this.jwtDecoder = walletJwtDecoder;
     this.secureCookies = props.security().cookieSecure();
     this.accessTtl = props.security().jwt().accessTtl();
     this.refreshTtl = props.security().jwt().refreshTtl();
-  }
-
-  @PostMapping("/api/auth/signup")
-  ResponseEntity<?> signup(@RequestBody SignupRequest body, HttpServletRequest request) {
-    long wait = signupLimiter.tryAcquire(request.getRemoteAddr());
-    if (wait > 0) {
-      return tooManyRequests(wait);
-    }
-    Session session = auth.signup(body.email(), body.displayName(), body.password(), RequestInfo.of(request));
-    return withCookies(ResponseEntity.status(HttpStatus.CREATED), session).body(new UserResponse(session.user()));
-  }
-
-  @PostMapping("/api/auth/login")
-  ResponseEntity<?> login(@RequestBody LoginRequest body, HttpServletRequest request) {
-    long wait = loginLimiter.tryAcquire(request.getRemoteAddr());
-    if (wait > 0) {
-      return tooManyRequests(wait);
-    }
-    Session session = auth.login(body.email(), body.password(), RequestInfo.of(request));
-    return withCookies(ResponseEntity.ok(), session).body(new UserResponse(session.user()));
   }
 
   @PostMapping("/api/auth/refresh")
@@ -105,9 +77,12 @@ class AuthController {
       }
     }
     auth.logout(access, refreshToken, RequestInfo.of(request));
+    // Also end the authorization server's sign-in session, or the next "Sign in" would skip the password.
+    ssoSessions.revoke(SsoSessions.cookieValue(request));
     return ResponseEntity.noContent()
         .header(HttpHeaders.SET_COOKIE, AuthCookies.clearAccess(secureCookies).toString())
         .header(HttpHeaders.SET_COOKIE, AuthCookies.clearRefresh(secureCookies).toString())
+        .header(HttpHeaders.SET_COOKIE, SsoSessions.clear(secureCookies).toString())
         .build();
   }
 
@@ -121,13 +96,6 @@ class AuthController {
         .header(HttpHeaders.SET_COOKIE, AuthCookies.access(session.accessToken(), accessTtl, secureCookies).toString())
         .header(HttpHeaders.SET_COOKIE,
             AuthCookies.refresh(session.refreshToken(), refreshTtl, secureCookies).toString());
-  }
-
-  private static ResponseEntity<ProblemDetail> tooManyRequests(long retryAfterSeconds) {
-    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-        .header(HttpHeaders.RETRY_AFTER, Long.toString(retryAfterSeconds))
-        .body(problem(HttpStatus.TOO_MANY_REQUESTS, "rate-limited", "Too many attempts",
-            "Too many attempts from your network. Try again in " + retryAfterSeconds + " seconds."));
   }
 
   private static ProblemDetail problem(HttpStatusCode status, String slug, String title, String detail) {

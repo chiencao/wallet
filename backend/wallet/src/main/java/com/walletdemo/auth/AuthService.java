@@ -29,11 +29,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Sign-up, sign-in, refresh-token rotation and logout (docs/design.md §3). Controllers turn the returned
- * {@link Session} into cookies.
+ * Credentials, sessions and logout (docs/design.md §3). The authorization server ({@code oauth} package) checks
+ * passwords with {@link #register} / {@link #authenticate}; the wallet web app gets its tokens from
+ * {@link #issueSession} after redeeming an authorization code. Controllers turn a {@link Session} into cookies.
  */
 @Service
-class AuthService {
+public class AuthService {
 
   static final int MAX_FAILED_LOGINS = 5;
   static final Duration LOCK_DURATION = Duration.ofMinutes(15);
@@ -42,7 +43,7 @@ class AuthService {
   private static final Duration CLEANUP_EVERY = Duration.ofMinutes(10);
 
   /** A signed-in session: the user plus the two raw tokens that go into cookies. */
-  record Session(UserView user, String accessToken, String refreshToken) {}
+  public record Session(UserView user, String accessToken, String refreshToken) {}
 
   private final Users users;
   private final RefreshTokens refreshTokens;
@@ -78,7 +79,8 @@ class AuthService {
 
   // ------------------------------------------------------------------ sign-up
 
-  Session signup(String rawEmail, String rawName, String password, RequestInfo request) {
+  /** Creates the user and their wallet; returns the new user's id (no session: the caller decides). */
+  public UUID register(String rawEmail, String rawName, String password, RequestInfo request) {
     String email = SignupPolicy.normaliseEmail(rawEmail);
     String name = SignupPolicy.normaliseName(rawName);
     List<Map<String, String>> errors = SignupPolicy.validate(email, name, password);
@@ -96,7 +98,7 @@ class AuthService {
         User user = users.create(email, name, hash);
         walletAccounts.openWallet(user.id());
         audit.record(user.id(), ActorType.USER, "SIGNUP", request, Map.of("email", email));
-        return startSession(user, UUID.randomUUID());
+        return user.id();
       });
     } catch (DuplicateKeyException e) {
       throw emailTaken();
@@ -110,7 +112,8 @@ class AuthService {
 
   // ------------------------------------------------------------------ sign-in
 
-  Session login(String rawEmail, String rawPassword, RequestInfo request) {
+  /** Checks email + password (lockout, audit); returns the user's id or throws 401 / 423. */
+  public UUID authenticate(String rawEmail, String rawPassword, RequestInfo request) {
     cleanupExpiredTokens();
     String email = SignupPolicy.normaliseEmail(rawEmail);
     String password = rawPassword == null ? "" : rawPassword;
@@ -151,8 +154,22 @@ class AuthService {
       }
       users.resetFailures(user.id());
       audit.record(user.id(), actorType(user), "LOGIN_SUCCESS", request, Map.of());
-      return startSession(user, UUID.randomUUID());
+      return user.id();
     });
+  }
+
+  /** New wallet web app session (access + refresh token, new refresh family) for a user the caller verified. */
+  public Session issueSession(UUID userId) {
+    User user = users.byId(userId).orElseThrow(AuthService::invalidCredentials);
+    return tx.execute(s -> startSession(user, UUID.randomUUID()));
+  }
+
+  /** Who is signed in, for the consent page. */
+  public record Person(String email, String displayName) {}
+
+  public Person person(UUID userId) {
+    UserView view = me(userId);
+    return new Person(view.email(), view.displayName());
   }
 
   static ApiException invalidCredentials() {
@@ -261,6 +278,7 @@ class AuthService {
     }
     refreshTokens.deleteExpired(now);
     jdbc.sql("DELETE FROM wallet.revoked_tokens WHERE expires_at < :now").param("now", Timestamp.from(now)).update();
+    jdbc.sql("DELETE FROM wallet.sso_sessions WHERE expires_at < :now").param("now", Timestamp.from(now)).update();
   }
 
   private static ActorType actorType(User user) {

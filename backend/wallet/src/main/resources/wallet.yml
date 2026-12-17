@@ -69,8 +69,8 @@ app:
     pooled-account: WALLET-POOL-USD
     webhook-secret: ${APP_BANK_WEBHOOK_SECRET:}
   seed-merchant:
-    # Gadget Hub, seeded by Flyway: the wallet keeps only the SHA-256 of the API key it issued to the shop.
-    api-key-sha256: ${APP_MERCHANT_API_KEY_SHA256:}
+    # Gadget Hub, seeded by Flyway as OAuth client "gadgethub": the wallet keeps only the SHA-256 of its client secret.
+    client-secret-sha256: ${APP_SHOP_CLIENT_SECRET_SHA256:}
     return-url-prefix: ${APP_SHOP_RETURN_URL_PREFIX:http://localhost:8070/}
   alerts:
     provider: ${APP_ALERTS_PROVIDER:smtp}   # smtp (Mailpit locally) | brevo (HTTP API in production)

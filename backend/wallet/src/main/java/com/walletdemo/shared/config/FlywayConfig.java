@@ -13,7 +13,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 /**
  * The wallet's Flyway, defined here (not by Spring Boot's auto-configuration) because the seed migration needs values
- * computed at startup: the Argon2id hash of the demo password, and the seeded merchant's API key hash and return URL
+ * computed at startup: the Argon2id hash of the demo password, and the seeded merchant's client secret hash and return URL
  * prefix. All SQL in the app is schema-qualified ({@code wallet.accounts}).
  */
 @Configuration
@@ -23,10 +23,10 @@ public class FlywayConfig {
 
   @Bean
   Flyway walletFlyway(DataSource dataSource, AppProperties props, PasswordEncoder passwordEncoder) {
-    String configured = props.seedMerchant().apiKeySha256();
+    String configured = props.seedMerchant().clientSecretSha256();
     String merchantKeyHash = configured != null && SHA256_HEX.matcher(configured.strip()).matches()
         ? configured.strip()
-        : Hashing.sha256Hex(Hashing.randomToken(32)); // no key configured: nobody can use the seeded merchant
+        : Hashing.sha256Hex(Hashing.randomToken(32)); // no secret configured: nobody can use the seeded merchant
     return Flyway.configure()
         .dataSource(dataSource)
         .schemas("wallet")

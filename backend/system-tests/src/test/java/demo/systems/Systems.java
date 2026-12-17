@@ -36,7 +36,7 @@ import org.testcontainers.utility.MountableFile;
 public final class Systems {
 
   static final String WEBHOOK_SECRET = "whsec_" + Hashing.randomToken(24);  // bank and wallet both hold it
-  static final String MERCHANT_API_KEY = "sk_test_" + Hashing.randomToken(24); // shop holds it; wallet only its hash
+  static final String SHOP_CLIENT_SECRET = "sk_test_" + Hashing.randomToken(24); // shop holds it; wallet its hash
   static final String CRON_TOKEN = "cron_" + Hashing.randomToken(24);
 
   private static Systems instance;
@@ -98,7 +98,7 @@ public final class Systems {
     walletProps.put("app.bank.public-url", url(bankPort));
     walletProps.put("app.bank.client-private-key", Keys.toBase64(walletClientKey.getPrivate()));
     walletProps.put("app.bank.webhook-secret", WEBHOOK_SECRET);
-    walletProps.put("app.seed-merchant.api-key-sha256", Hashing.sha256Hex(MERCHANT_API_KEY));
+    walletProps.put("app.seed-merchant.client-secret-sha256", Hashing.sha256Hex(SHOP_CLIENT_SECRET));
     walletProps.put("app.seed-merchant.return-url-prefix", url(shopPort) + "/");
     walletProps.put("app.alerts.provider", "smtp");
     walletProps.put("spring.mail.host", "localhost");
@@ -112,7 +112,8 @@ public final class Systems {
         "spring.datasource.password", "shop",
         "shop.base-url", url(shopPort),
         "shop.wallet-api-url", url(walletPort),
-        "shop.merchant-api-key", MERCHANT_API_KEY)));
+        "shop.wallet-public-url", url(walletPort),
+        "shop.client-secret", SHOP_CLIENT_SECRET)));
 
     data = wallet.getAutowireCapableBeanFactory().createBean(TestData.class);
   }

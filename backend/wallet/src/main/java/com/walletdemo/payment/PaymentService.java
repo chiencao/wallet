@@ -25,8 +25,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Payment intents (docs/design.md §4 PAYMENT, §6): a merchant creates an intent, the customer confirms it on the
- * wallet pay page, the ledger moves the money customer → seller.
+ * Payment intents (docs/design.md §4 PAYMENT, §6): a merchant pushes an authorization request carrying the payment
+ * (PAR, {@code oauth} package), which creates the intent; the customer approves it on the wallet's consent page; the
+ * merchant redeems the code for a token and charges it, and the ledger moves the money customer → seller.
  *
  * <p>Confirm is atomic: the intent row is locked {@code FOR UPDATE}, then {@link LedgerService#post} runs inside the
  * same transaction (its TransactionTemplate uses PROPAGATION_REQUIRED, so it joins), then the intent is marked
@@ -65,7 +66,8 @@ public class PaymentService {
   /** {@code created} is false when an earlier request with the same Idempotency-Key and body is replayed. */
   public record CreateResult(PaymentIntent intent, boolean created) {}
 
-  public record ConfirmResult(String status, String redirectUrl) {}
+  /** What the consent page shows: the intent and the customer's balance. */
+  public record Preview(PaymentIntent intent, long balanceMinor, String vaNumber) {}
 
   // ------------------------------------------------------------------------------------------------ merchant side
 
@@ -124,38 +126,64 @@ public class PaymentService {
     return intent;
   }
 
-  public String checkoutUrl(PaymentIntent intent) {
-    return props.baseUrl() + "/wallet/pay/" + intent.id();
-  }
-
   public Instant now() {
     return clock.instant();
   }
 
   // ------------------------------------------------------------------------------------------------ customer side
 
-  /** Pay page data: any signed-in user holding the checkout link may view it. */
-  public PaymentIntent getForCustomer(UUID id) {
+  public PaymentIntent get(UUID id) {
     return current(id);
   }
 
-  public ConfirmResult confirm(UUID intentId, UUID customerUserId, RequestInfo requestInfo) {
+  /** Consent page data for a signed-in customer. */
+  public Preview preview(UUID intentId, UUID customerUserId) {
+    PaymentIntent intent = current(intentId);
+    Account wallet = ledgerQueries.walletOfUser(customerUserId).orElse(null);
+    return new Preview(intent, wallet == null ? 0 : wallet.balanceMinor(), wallet == null ? null : wallet.vaNumber());
+  }
+
+  /**
+   * Checks before the customer's approval turns into an authorization code, so the common failures show on the
+   * wallet's page (with a top-up link) instead of after the redirect. {@link #confirm} checks again, under locks.
+   */
+  public void checkPayable(UUID intentId, UUID customerUserId) {
+    Preview preview = preview(intentId, customerUserId);
+    PaymentIntent intent = preview.intent();
+    if (intent.isSucceeded()) {
+      throw ApiException.conflict("payment-already-completed", "This payment was already completed.");
+    }
+    if (intent.isExpiredAt(clock.instant())) {
+      throw expired();
+    }
+    if (customerUserId.equals(intent.sellerUserId())) {
+      throw ownMerchant();
+    }
+    if (preview.balanceMinor() < intent.amountMinor()) {
+      throw ApiException.unprocessable("insufficient-funds", "Not enough money",
+          "Not enough money in your wallet. Top up at the bank, then approve again.");
+    }
+  }
+
+  /**
+   * Moves the money for an approved intent (the merchant's charge call). Idempotent: a repeat for the same customer
+   * returns the succeeded intent.
+   */
+  public PaymentIntent confirm(UUID intentId, UUID customerUserId, RequestInfo requestInfo) {
     return tx.execute(status -> {
       PaymentIntent intent = intents.findForUpdate(intentId).orElseThrow(PaymentService::notFound);
       if (intent.isSucceeded()) {
         if (!customerUserId.equals(intent.customerUserId())) {
           throw ApiException.conflict("payment-already-completed", "This payment was already completed.");
         }
-        return new ConfirmResult(PaymentIntent.SUCCEEDED, intent.redirectUrl()); // idempotent repeat
+        return intent; // idempotent repeat
       }
       Instant now = clock.instant();
       if (intent.isExpiredAt(now)) {
-        throw ApiException.unprocessable("payment-expired", "Payment expired",
-            "This payment link has expired. Go back to the shop and check out again.");
+        throw expired();
       }
       if (customerUserId.equals(intent.sellerUserId())) {
-        throw ApiException.unprocessable("cannot-pay-own-merchant", "Cannot pay yourself",
-            "The merchant's own account cannot pay this order.");
+        throw ownMerchant();
       }
       Account customerWallet = ledgerQueries.walletOfUser(customerUserId)
           .orElseThrow(() -> ApiException.unprocessable("no-wallet", "No wallet", "This account has no wallet."));
@@ -177,7 +205,7 @@ public class PaymentService {
         details.put("recovered", true); // entry existed before the intent was marked: repaired here
       }
       audit.record(customerUserId, ActorType.USER, "PAYMENT", requestInfo, details);
-      return new ConfirmResult(PaymentIntent.SUCCEEDED, intent.redirectUrl());
+      return intents.find(intent.id()).orElseThrow();
     });
   }
 
@@ -225,6 +253,16 @@ public class PaymentService {
       throw ApiException.badRequest("invalid-amount", e.getMessage());
     }
     return amount.longValue();
+  }
+
+  private static ApiException expired() {
+    return ApiException.unprocessable("payment-expired", "Payment expired",
+        "This payment has expired. Go back to the shop and check out again.");
+  }
+
+  private static ApiException ownMerchant() {
+    return ApiException.unprocessable("cannot-pay-own-merchant", "Cannot pay yourself",
+        "The merchant's own account cannot pay this order.");
   }
 
   private static ApiException notFound() {

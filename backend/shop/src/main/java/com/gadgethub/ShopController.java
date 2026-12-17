@@ -25,9 +25,11 @@ public class ShopController {
   public record OrderView(String orderRef, String total, String status, String createdAt, String paidAt) {}
 
   private final ShopService shop;
+  private final String walletUrl;
 
-  public ShopController(ShopService shop) {
+  public ShopController(ShopService shop, ShopProperties props) {
     this.shop = shop;
+    this.walletUrl = props.walletPublicUrl();
   }
 
   @GetMapping("/")
@@ -45,10 +47,13 @@ public class ShopController {
     }
   }
 
+  /** The wallet's redirect back: {@code code} or {@code error}, plus our {@code state} (RFC 6749 §4.1.2). */
   @GetMapping("/return")
-  public String returned(@RequestParam(required = false) String paymentId, Model model) {
-    ReturnResult result = shop.handleReturn(paymentId);
+  public String returned(@RequestParam(required = false) String code, @RequestParam(required = false) String state,
+      @RequestParam(required = false) String error, Model model) {
+    ReturnResult result = shop.handleReturn(code, state, error);
     model.addAttribute("state", result.state().name());
+    model.addAttribute("walletUrl", walletUrl);
     if (result.order() != null) {
       model.addAttribute("order", view(result.order()));
     }

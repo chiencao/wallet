@@ -51,7 +51,7 @@ test.describe('UC1 sign up and sign in', () => {
 
     await signInViaUi(page, user.email, 'not the right password')
     await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.')
-    await expect(page).toHaveURL(/\/wallet\/signin$/)
+    await expect(page).toHaveURL(/\/wallet\/signin\?req=/)
 
     for (let i = 2; i <= 4; i++) {
       const res = await apiSignIn(api, user.email, `wrong password number ${i}`)
@@ -65,7 +65,7 @@ test.describe('UC1 sign up and sign in', () => {
 
     await signInViaUi(page, user.email, user.password)
     await expect(page.getByRole('status')).toBeVisible()
-    await expect(page).toHaveURL(/\/wallet\/signin$/)
+    await expect(page).toHaveURL(/\/wallet\/signin\?req=/)
   })
 })
 

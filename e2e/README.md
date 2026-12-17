@@ -32,7 +32,7 @@ Against the systems already running on http://localhost:8080 / 8090 / 8070 (e.g.
 
 ## How the browser reaches the three systems: the localhost proxy
 
-The systems build absolute URLs from their public base URLs (shop :8070 → wallet pay page :8080 → back to the
+The systems build absolute URLs from their public base URLs (shop :8070 → wallet sign-in / consent :8080 → back to the
 shop), so the browser must use exactly `http://localhost:8080`, `:8090` and `:8070`. Inside the `e2e` container "localhost" is the
 container itself, and the compose host names would give the wrong origins (and Chrome forces HTTPS for a host named `app`,
 `.app` being an HSTS-preloaded top-level domain). `localhost` is also a secure context, which the SPA
@@ -56,7 +56,7 @@ Then it waits for `/actuator/health/readiness`. Without `PROXY_TARGETS` (tests r
 |---|---|
 | `tests/auth.spec.ts` | 1 sign up → dashboard $0.00; USER → `/wallet/`, ADMIN → `/wallet/admin`; wrong password, lockout after 5 failures · 2 logout revokes the captured access token (401) |
 | `tests/money.spec.ts` | 3 bank top-up (pre-filled `?va=`) · 4 send with recipient lookup, receipt, recipient sees it · 5 insufficient funds, self, unknown recipient · 6 double-click Confirm = one transfer; same Idempotency-Key = same transfer · 9 activity + detail, ledger entries sum to $0.00 |
-| `tests/checkout.spec.ts` | 7 shop → wallet pay page → Pay → "Order paid ✓" · 8 seller sees the income |
+| `tests/checkout.spec.ts` | 7 shop → wallet consent (OAuth code + PKCE) → Approve → "Order paid ✓"; not signed in → wallet sign-in first; Cancel → "Payment cancelled", no money taken · 8 seller sees the income |
 | `tests/reconciliation.spec.ts` | 11 "Don't send webhook" → admin "Run now" (today) → MISSING_IN_WALLET → alert email in Mailpit · 12 "Post missing deposit" with a note → user credited → re-run no longer reports it |
 | `tests/rbac.spec.ts` | 10 USER on `/wallet/admin` redirected; USER on admin API 403; anonymous 401; ADMIN on money API 403 |
 

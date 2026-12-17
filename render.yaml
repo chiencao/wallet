@@ -38,7 +38,7 @@ services:
         sync: false
       - key: APP_BANK_WEBHOOK_SECRET
         sync: false
-      - key: APP_MERCHANT_API_KEY_SHA256
+      - key: APP_SHOP_CLIENT_SECRET_SHA256
         sync: false
       - key: APP_CRON_TOKEN
         sync: false
@@ -106,6 +106,8 @@ services:
         sync: false
       - key: SHOP_WALLET_API_URL     # the wallet service, e.g. https://nexxo-wallet.onrender.com
         sync: false
+      - key: SHOP_WALLET_PUBLIC_URL  # the same wallet URL (browsers sign in and approve there)
+        sync: false
       # The "### shop" line of: bash docker/gen-secrets.sh
-      - key: SHOP_MERCHANT_API_KEY
+      - key: SHOP_CLIENT_SECRET
         sync: false

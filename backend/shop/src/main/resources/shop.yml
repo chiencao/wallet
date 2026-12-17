@@ -37,6 +37,9 @@ management:
 
 shop:
   base-url: ${SHOP_BASE_URL:http://localhost:8070}
-  # The wallet's merchant API, as the shop's server reaches it (inside Docker: http://wallet:8080).
+  # The wallet as the shop's server reaches it (inside Docker: http://wallet:8080) and as browsers reach it.
   wallet-api-url: ${SHOP_WALLET_API_URL:http://localhost:8080}
-  merchant-api-key: ${SHOP_MERCHANT_API_KEY:}   # issued to the shop by the wallet (Bearer sk_...)
+  wallet-public-url: ${SHOP_WALLET_PUBLIC_URL:http://localhost:8080}
+  # The shop's OAuth client at the wallet ("Pay with Wallet": authorization code + PKCE, pushed requests).
+  client-id: gadgethub
+  client-secret: ${SHOP_CLIENT_SECRET:}

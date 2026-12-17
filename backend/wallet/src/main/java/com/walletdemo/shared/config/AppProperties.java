@@ -28,10 +28,10 @@ public record AppProperties(
       String webhookSecret) {}
 
   /**
-   * The demo merchant seeded by Flyway (Gadget Hub). The wallet stores only the SHA-256 of the API key it issued;
-   * the key itself lives in the shop's secrets. Return URLs must start with {@code returnUrlPrefix}.
+   * The demo merchant seeded by Flyway (Gadget Hub), an OAuth client (id gadgethub). The wallet stores only the
+   * SHA-256 of the client secret it issued; the secret lives in the shop's secrets. Redirect URI: prefix + "return".
    */
-  public record SeedMerchant(String apiKeySha256, String returnUrlPrefix) {}
+  public record SeedMerchant(String clientSecretSha256, String returnUrlPrefix) {}
 
   public record Alerts(String provider, String adminEmail, String fromEmail, String brevoApiKey) {}
 }

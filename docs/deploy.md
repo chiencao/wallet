@@ -4,7 +4,7 @@
 Three Render web services (wallet, bank, shop; Docker) + Neon (Postgres: three databases, three logins) + Brevo
 (alert email over HTTPS) + GitHub Actions (daily trigger). The three systems are deployed like three companies:
 separate services, URLs, databases, logins and secrets. They call each other only over public HTTPS, with their own
-authentication (bank webhook: HMAC signature; wallet to bank: OAuth2 `private_key_jwt`; shop to wallet: API key).
+authentication (bank webhook: HMAC signature; wallet to bank: OAuth2 `private_key_jwt`; shop to wallet: OAuth client id + secret, authorization code + PKCE).
 Free-tier facts checked in December 2026; re-check when you sign up.
 
 | Piece | Free tier | Note |
@@ -20,7 +20,7 @@ Free-tier facts checked in December 2026; re-check when you sign up.
 bash docker/gen-secrets.sh      # prints three sets: ### wallet, ### bank, ### shop
 ```
 Keep the output private (password manager). Each set goes to its own service in step 3, and only there: the bank
-gets the wallet's *public* client key, and the wallet gets only the *hash* of the shop's API key.
+gets the wallet's *public* client key, and the wallet gets only the *hash* of the shop's OAuth client secret.
 
 ## 2. Neon
 
@@ -45,7 +45,7 @@ gets the wallet's *public* client key, and the wallet gets only the *hash* of th
      - wallet: `APP_BASE_URL` (itself), `APP_BANK_API_URL` and `APP_BANK_PUBLIC_URL` (the bank URL),
        `APP_SHOP_RETURN_URL_PREFIX` (the shop URL + `/`);
      - bank: `BANK_BASE_URL` (itself), `BANK_WALLET_WEBHOOK_URL` (the wallet URL + `/api/webhooks/bank`);
-     - shop: `SHOP_BASE_URL` (itself), `SHOP_WALLET_API_URL` (the wallet URL);
+     - shop: `SHOP_BASE_URL` (itself), `SHOP_WALLET_API_URL` and `SHOP_WALLET_PUBLIC_URL` (both the wallet URL);
    - the wallet's Brevo values (step 4).
 4. Deploy. Health check: `/actuator/health/readiness` on each service. Open the three URLs: wallet, bank, shop.
 

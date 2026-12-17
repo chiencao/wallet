@@ -1,22 +1,19 @@
 // nexxo-fp: df4b32a0
-import { useState, type FormEvent } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { useAuth } from '../auth/AuthContext'
-import { Alert, Button, Field } from '../components/ui'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { signUpForRequest, startSignIn } from '../auth/oauth'
+import { Alert, Button, Field, Loading } from '../components/ui'
 import { errorMessage, fieldErrors } from '../lib/errors'
 import { EMAIL_RE } from '../lib/format'
 import { useTitle } from '../lib/useTitle'
-import { landingFor } from '../auth/landing'
 import { AuthCard } from '../components/AuthCard'
 
 const MIN_PASSWORD = 12
 
 export function SignUp() {
   useTitle('Create account')
-  const { me, signup } = useAuth()
-  const navigate = useNavigate()
-  const location = useLocation()
-  const from = (location.state as { from?: string } | null)?.from
+  const [params] = useSearchParams()
+  const requestId = params.get('req')
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -24,7 +21,11 @@ export function SignUp() {
   const [error, setError] = useState<unknown>(null)
   const [local, setLocal] = useState<Record<string, string>>({})
 
-  if (me) return <Navigate to={landingFor(me, from)} replace />
+  // Sign-up belongs to one authorization request; without one, start a sign-in (which links back here).
+  useEffect(() => {
+    if (!requestId) startSignIn()
+  }, [requestId])
+  if (!requestId) return <Loading label="Opening sign-in…" />
 
   const validate = () => {
     const errs: Record<string, string> = {}
@@ -44,8 +45,7 @@ export function SignUp() {
     setPending(true)
     setError(null)
     try {
-      const user = await signup(email.trim(), displayName.trim(), password)
-      navigate(landingFor(user, from), { replace: true })
+      await signUpForRequest(requestId, email.trim(), displayName.trim(), password) // navigates away on success
     } catch (err) {
       setError(err)
       setPending(false)
@@ -89,7 +89,7 @@ export function SignUp() {
       </form>
       <p className="mt-4 text-center text-sm text-slate-600">
         Already have an account?{' '}
-        <Link to="/signin" state={location.state} className="font-semibold text-indigo-600 hover:underline">
+        <Link to={`/signin?req=${encodeURIComponent(requestId)}`} className="font-semibold text-indigo-600 hover:underline">
           Sign in
         </Link>
       </p>

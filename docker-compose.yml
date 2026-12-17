@@ -130,7 +130,8 @@ services:
       DB_USERNAME: shop
       DB_PASSWORD: shop
       SHOP_BASE_URL: http://localhost:8070
-      SHOP_WALLET_API_URL: http://wallet:8080     # merchant API, over the wallet-shop network
+      SHOP_WALLET_API_URL: http://wallet:8080     # PAR, token and charge calls, over the wallet-shop network
+      SHOP_WALLET_PUBLIC_URL: http://localhost:8080  # where the browser signs in and approves
       SECRETS_FILE: /run/secrets/shop.properties
     volumes:
       - shop-secrets:/run/secrets:ro

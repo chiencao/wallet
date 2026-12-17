@@ -50,19 +50,28 @@ public class ShopStore {
         .list();
   }
 
-  public void createOrder(UUID id, String orderRef, long totalMinor) {
-    jdbc.sql("INSERT INTO shop.orders (id, order_ref, total_minor, status) VALUES (:id, :ref, :total, 'PENDING')")
-        .param("id", id).param("ref", orderRef).param("total", totalMinor).update();
+  /** A checkout waiting for the wallet's redirect: the order and the PKCE verifier its request was made with. */
+  public record Checkout(Order order, String codeVerifier) {}
+
+  /** {@code state} and {@code codeVerifier}: random per checkout (the OAuth request to the wallet). */
+  public void createOrder(UUID id, String orderRef, long totalMinor, String state, String codeVerifier) {
+    jdbc.sql("""
+            INSERT INTO shop.orders (id, order_ref, total_minor, status, oauth_state, code_verifier)
+            VALUES (:id, :ref, :total, 'PENDING', :state, :verifier)""")
+        .param("id", id).param("ref", orderRef).param("total", totalMinor).param("state", state)
+        .param("verifier", codeVerifier).update();
+  }
+
+  public Optional<Checkout> checkoutByState(String state) {
+    return jdbc.sql("SELECT " + ORDER_COLUMNS + ", code_verifier FROM shop.orders WHERE oauth_state = :s")
+        .param("s", state)
+        .query((rs, n) -> new Checkout(ORDER.mapRow(rs, n), rs.getString("code_verifier")))
+        .optional();
   }
 
   public void setWalletPaymentId(UUID orderId, UUID paymentId) {
     jdbc.sql("UPDATE shop.orders SET wallet_payment_id = :p WHERE id = :id")
         .param("p", paymentId).param("id", orderId).update();
-  }
-
-  public Optional<Order> byWalletPaymentId(UUID paymentId) {
-    return jdbc.sql("SELECT " + ORDER_COLUMNS + " FROM shop.orders WHERE wallet_payment_id = :p")
-        .param("p", paymentId).query(ORDER).optional();
   }
 
   public Optional<Order> byId(UUID id) {

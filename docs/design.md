@@ -10,13 +10,14 @@ The three are **separate systems** (in the story: three companies), each its own
 
 | System | Local URL | Who uses it | What it does |
 |---|---|---|---|
-| Wallet user site | http://localhost:8080/wallet/ | USER | balance, top up (link to the bank's site), send money, activity, pay page for checkout |
+| Wallet user site | http://localhost:8080/wallet/ | USER | sign-in / consent pages (OAuth), balance, top up (link to the bank's site), send money, activity |
 | Wallet admin site | http://localhost:8080/wallet/admin | ADMIN | reconciliation dashboard, transaction investigation |
 | Bank simulator ("Demo Bank") | http://localhost:8090/ | customer | one amount field + button: top up a wallet virtual account; chaos switches; shows what the wallet answered to each webhook |
 | Shop ("Gadget Hub") | http://localhost:8070/ | customer | seeded cart, "Pay with Wallet" checkout only |
 
 **Must:** minimal sign-up + seeded accounts; JWT with roles, logout revocation, RBAC; P2P transfers; history; bank top-up
-via signed webhook; shop checkout via merchant API + hosted pay page; daily reconciliation job (single instance) with
+via signed webhook; sign-in and "Pay with Wallet" as OAuth 2 authorization code + PKCE (the wallet is the
+authorization server); daily reconciliation job (single instance) with
 email alert; admin dashboards; idempotency everywhere money moves; audit trail; one-command Docker run; free deploy.
 
 **Stretch:** seller payout wallet → bank; refunds; shop webhooks; live 2-instance demo on the host.
@@ -35,7 +36,10 @@ Three Spring Boot apps (Java 25, Spring Boot 4.1.3), three Maven modules in one 
                │◄── POST /api/webhooks/bank ───────┤  HMAC-SHA256 signature          │
                ├── POST /oauth/token, GET /api/v1/…►  OAuth2 client credentials,     │
                │                                      private_key_jwt                │
-               │◄── POST/GET /api/merchant/v1/payment-intents ───────────────────────┤  API key (Bearer sk_…)
+               │◄── POST /oauth2/par, /oauth2/token ─────────────────────────────────┤  OAuth client (id + secret),
+               │◄── POST /api/merchant/v1/charges ───────────────────────────────────┤  code + PKCE, Bearer token
+               │                                                                     │
+ browser ──► shop "Pay with Wallet" ──► wallet /oauth2/authorize → sign in → consent ──► shop /return?code&state
 ```
 
 - The systems share **no code and no database**: module `wallet` (`com.walletdemo`), `bank` (`com.demobank`) and
@@ -43,12 +47,13 @@ Three Spring Boot apps (Java 25, Spring Boot 4.1.3), three Maven modules in one 
   over HTTP with their own authentication, through configured URLs. Inside Docker the URLs are container names on
   separate networks (`wallet-bank`, `wallet-shop`; the bank and the shop share none); in production, public HTTPS URLs.
 - Each system holds **only its own secrets** (`docker/gen-secrets.sh` writes one file per system): the bank knows the
-  wallet only by its public key and the shared webhook secret; the wallet stores only the SHA-256 of the API key it
-  issued to the shop.
+  wallet only by its public key and the shared webhook secret; the wallet stores only the SHA-256 of the OAuth client
+  secret it issued to the shop.
 - Each system has its **own database and login**; no login can connect to another system's database
   (`docker/postgres-init.sql`, the same in `system-tests`).
-- Wallet packages: `shared` (errors, money, security utils), `auth`, `ledger`, `transfer`, `payment` (merchant API,
-  payment intents, pay page API), `bankintegration` (webhook receiver, bank API client), `reconciliation` (job,
+- Wallet packages: `shared` (errors, money, security utils), `auth` (credentials, sessions, logout), `oauth`
+  (authorization server: authorize, PAR, token, sign-in / consent API; the web app's BFF login), `ledger`, `transfer`,
+  `payment` (payment intents, merchant charge API), `bankintegration` (webhook receiver, bank API client), `reconciliation` (job,
   alerts), `admin` (admin APIs). ArchUnit keeps the ledger independent of the modules that use it.
 - Tests: each module has its own tests; module `system-tests` boots the three apps in one JVM (three Spring contexts,
   three databases, real HTTP between them) for the cross-system flows; Playwright drives the three containers.
@@ -74,6 +79,34 @@ runtime), so the host needs only Docker.
 
 ## 3. Authentication and authorization
 
+### OAuth 2: authorization code + PKCE (sign-in and "Pay with Wallet")
+
+The wallet is an **OAuth 2 authorization server** (`oauth` package, RFC 6749 + the OAuth 2.1 / Security BCP rules).
+Two clients use the authorization code flow, both with **PKCE S256 required** (RFC 7636): the client keeps a random
+`code_verifier`, sends `code_challenge = BASE64URL(SHA-256(verifier))` with the request and the verifier with the code,
+so a stolen code is useless. Codes: 256-bit, stored as SHA-256, valid 60 s, single use; a code presented twice revokes
+the tokens issued from it. Redirect URIs match exactly; every redirect back carries `state` and `iss` (RFC 9207).
+Metadata: `/.well-known/oauth-authorization-server` (RFC 8414).
+
+| Client | Kind | How it gets the code | What the code buys |
+|---|---|---|---|
+| `wallet-web` (the React app) | first party, no secret; its **backend** is the client ("backend for frontend") | `GET /auth/login` makes `state` + verifier, keeps them in an HttpOnly cookie (`wallet_login`, Path `/auth/callback`, 10 min) and redirects to `/oauth2/authorize`; no consent screen (first party) | `GET /auth/callback` checks `state`, redeems the code **in-process** with the verifier, sets the session cookies below. Its codes cannot be redeemed at `/oauth2/token`. JavaScript never sees a code verifier or a token |
+| `gadgethub` (the shop's server) | merchant, confidential (client id + secret, `client_secret_basic`) | **Pushed authorization request** (RFC 9126): `POST /oauth2/par` with the payment as `authorization_details` (RFC 9396, `type: payment`, amount, currency, order ref) + `Idempotency-Key`; the browser only carries `request_uri`, so it cannot change the amount. Front-channel requests are refused for merchants | `POST /oauth2/token` (code + verifier + secret) → opaque access token `wat_…`, 5 min, scope `payment`, bound to that one payment; `POST /api/merchant/v1/charges` moves the money (idempotent) |
+
+**Sign-in session at the authorization server:** cookie `wallet_sso` (256-bit, SHA-256 in `sso_sessions`, 12 h,
+HttpOnly, SameSite=Lax so it arrives on the top-level redirect from a shop). With it, `/oauth2/authorize` skips the
+password: `wallet-web` gets its code at once, a merchant request goes to the consent page. Logout revokes it too.
+The sign-in, sign-up and consent pages are routes of the React app (`/wallet/signin?req=`, `/wallet/signup?req=`,
+`/wallet/consent?req=`) calling `/oauth2/login`, `/oauth2/signup`, `/oauth2/requests/{id}[/approve|/deny]` (JSON,
+CSRF-checked); each call continues one authorization request and answers `{redirectUrl}`.
+
+**Consent and money:** approving checks the payment can go through (not expired, not the seller's own shop, balance
+covers it; else 422 with a top-up link) and issues the code; **no money moves until the shop charges** with its token.
+
+Why not a library (Spring Authorization Server): the flows needed are narrow (one grant, two clients), the session
+tokens, revocation and audit already exist, and `authorization_details` would need custom code anyway. The protocol
+checks are small and each has a test (`WebSignInFlowTest`, `PaymentAuthorizationTest`, `ShopCheckoutTest`).
+
 ### Wallet users (browser)
 - Passwords: **Argon2id** (Spring Security `Argon2PasswordEncoder`, m=19 MiB, t=2, p=1, 16-byte salt, 32-byte hash).
   Policy: 12–128 chars, rejects common passwords, no composition rules (NIST SP 800-63B). Generic login error; 5 failures →
@@ -92,10 +125,12 @@ runtime), so the host needs only Docker.
 
 | Caller | Credential | Allowed |
 |---|---|---|
-| anyone | – | wallet `/`, `/wallet/**` static, `GET /api/config`, `POST /api/auth/{signup,login,refresh}`, `/.well-known/jwks.json`, `/actuator/health` |
-| USER | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/wallet`, `/api/transfers`, `/api/recipients`, `/api/transactions/**` (own only), `/api/payments/{id}` + `/confirm` |
+| anyone | – | wallet `/`, `/wallet/**` static, `GET /api/config`, `POST /api/auth/refresh`, `/auth/login`, `/auth/callback`, `/oauth2/authorize`, `/oauth2/login`, `/oauth2/signup`, `/.well-known/{jwks.json,oauth-authorization-server}`, `/actuator/health` |
+| signed in at the authorization server | `wallet_sso` cookie | `/oauth2/requests/{id}` + `/approve`, `/deny` (consent) |
+| USER | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/wallet`, `/api/transfers`, `/api/recipients`, `/api/transactions/**` (own only) |
 | ADMIN | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/admin/**`. **No money-moving endpoints** (separation of duties) except the audited "post missing deposit" |
-| Merchant (shop backend) | `Authorization: Bearer sk_...` API key (SHA-256 hash in DB) | `/api/merchant/v1/**` |
+| Merchant (shop backend) | client id + secret (HTTP Basic; SHA-256 of the secret in DB) | `/oauth2/par`, `/oauth2/token`, `GET /api/merchant/v1/payment-intents/{id}` |
+| Merchant with a customer's approval | `Authorization: Bearer wat_…` (scope `payment`, one payment) | `POST /api/merchant/v1/charges` |
 | Bank | HMAC signature | `POST /api/webhooks/bank` |
 | Scheduler (GitHub Actions) | `Authorization: Bearer <cron token>` | `POST /internal/jobs/reconcile` |
 
@@ -136,7 +171,7 @@ Locking: `SELECT … FOR UPDATE` on the involved accounts in ascending id order,
 balance updates. User wallets `CHECK (balance_minor >= 0)`. `journal_entries`, `postings`, `audit_events`,
 `bank_webhook_events` are append-only (triggers). Deferred constraint trigger: postings of a journal entry sum to 0.
 
-Idempotency: `Idempotency-Key` (UUID) required on `POST /api/transfers` and `POST /api/merchant/v1/payment-intents`;
+Idempotency: `Idempotency-Key` (UUID) required on `POST /api/transfers` and `POST /oauth2/par` (creates the payment intent);
 `UNIQUE (initiated_by, idempotency_key)` + `request_hash`; same key + same body → same response; other body → 422.
 Deposits are idempotent on bank reference, payments on payment intent id.
 
@@ -152,7 +187,10 @@ Deposits are idempotent on bank reference, payments on payment intent id.
 | `postings` | id bigserial PK, journal_entry_id FK, account_id FK, amount_minor bigint ≠ 0, currency, balance_after_minor, created_at |
 | `refresh_tokens` | id uuid PK, user_id, family_id, token_hash char(64) UNIQUE, expires_at, rotated_at null, revoked_at null, created_at |
 | `revoked_tokens` | jti PK, user_id, expires_at, revoked_at |
-| `merchants` | id uuid PK, name, seller_user_id FK, api_key_hash char(64) UNIQUE, allowed_return_url_prefix, created_at |
+| `merchants` | id uuid PK, name, seller_user_id FK, client_id UNIQUE, client_secret_hash char(64) UNIQUE, redirect_uri, allowed_return_url_prefix, created_at (each merchant is an OAuth client) |
+| `oauth_requests` | id uuid PK, client_id, redirect_uri, scope, state, code_challenge, payment_intent_id UNIQUE null, status (`PENDING`/`APPROVED`/`DENIED`), user_id null, code_hash UNIQUE null, code_expires_at, code_used_at, expires_at, created_at |
+| `oauth_access_tokens` | token_hash PK, request_id FK, expires_at, revoked_at null, created_at (merchant tokens, one payment each) |
+| `sso_sessions` | token_hash PK, user_id FK, expires_at, revoked_at null, created_at (authorization server sign-in session) |
 | `payment_intents` | id uuid PK, merchant_id FK, order_ref, amount_minor, currency, status (`CREATED`/`SUCCEEDED`/`EXPIRED`), return_url, idempotency_key, request_hash, customer_user_id null, journal_entry_id null, expires_at, created_at, updated_at; UNIQUE(merchant_id, idempotency_key) |
 | `bank_webhook_events` | id bigserial, event_id UNIQUE, type, bank_reference, va_number, amount_minor, raw_body text, signature_valid bool, received_at, journal_entry_id null |
 | `reconciliation_runs` | id uuid PK, business_date UNIQUE, trigger (`SCHEDULED`/`EXTERNAL`/`MANUAL`), status (`RUNNING`/`CLEAN`/`ISSUES`/`FAILED`), started_at, finished_at, matched_count, issue_count, ledger_ok bool, balance_ok bool, error null |
@@ -176,7 +214,7 @@ The pooled account balance = sum of transfers. Bank API clients (wallet client i
 |---|---|
 | `products` | id, sku, name, price_minor, image_url |
 | `cart_items` | id, product_id, quantity (the one seeded cart) |
-| `orders` | id uuid, order_ref UNIQUE, total_minor, status (`PENDING`/`PAID`/`EXPIRED`), wallet_payment_id, created_at, paid_at |
+| `orders` | id uuid, order_ref UNIQUE, total_minor, status (`PENDING`/`PAID`/`EXPIRED`), wallet_payment_id, oauth_state UNIQUE, code_verifier, created_at, paid_at |
 
 ### Seed data (Flyway)
 | Who | Email | Role | Wallet | Notes |
@@ -209,8 +247,8 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 **Wallet user API**
 | Method & path | Body / query | Response |
 |---|---|---|
-| POST /api/auth/signup | `{email, displayName, password}` | 201 `{user}` + cookies (role USER, wallet + VA created); 400 validation; 409 email-taken; 429 |
-| POST /api/auth/login | `{email, password}` | 200 `{user:{id,email,displayName,role}}` + cookies; 401 generic; 423 account-locked (5 failures, 15 min); 429 |
+| GET /auth/login?returnTo=/wallet/… | browser | 302 to `/oauth2/authorize` (PKCE S256, state), sets `wallet_login` |
+| GET /auth/callback?code&state | browser | 302 to `returnTo` + session cookies; bad state → `/wallet/signin?error=login_expired` |
 | POST /api/auth/refresh | (refresh cookie) | 204 + new cookies; 401 |
 | POST /api/auth/logout | | 204, cookies cleared; revokes the refresh family (by cookie) and the access token if still valid; works without a valid access token (CSRF still required) |
 | GET /api/me | | `{id, email, displayName, role}` |
@@ -219,14 +257,24 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 | POST /api/transfers | `{recipientEmail, amountMinor, memo?}` + Idempotency-Key | 201 `{transaction}` / replay 200 / 422 |
 | GET /api/transactions?cursor=&limit=20 | | `{items:[{id,type,direction,amountMinor,counterparty,memo,balanceAfterMinor,createdAt}], nextCursor}` |
 | GET /api/transactions/{id} | | item + `postings[]` (only if caller is a party) |
-| GET /api/payments/{id} | | `{id, merchantName, amountMinor, orderRef, status, expiresAt, merchantReturnUrl}` (*Cancel* / *Back to shop* go to `merchantReturnUrl`, the shop's return page with `?paymentId=`) |
 | GET /api/config | public | `{bankUrl}`: the bank's website for *Top up at bank* links (differs locally and on the host) |
-| POST /api/payments/{id}/confirm | | 200 `{status:"SUCCEEDED", redirectUrl}`; 422 insufficient funds / expired; repeat → same result |
 
-**Merchant API** (`Bearer sk_...`)
-| POST /api/merchant/v1/payment-intents | `{amountMinor, currency, orderRef, returnUrl}` + Idempotency-Key | 201 `{id, status, checkoutUrl}` |
+**Authorization server** (`/oauth2/**`; JSON calls from the wallet's own pages are CSRF-checked)
+| Method & path | Body / query | Response |
 |---|---|---|
-| GET /api/merchant/v1/payment-intents/{id} | | `{id, status, amountMinor, orderRef}` |
+| GET /oauth2/authorize | `client_id` + `request_uri` (merchants), or `response_type=code, redirect_uri, scope, state, code_challenge, code_challenge_method=S256` (wallet-web) | 302: signed in → code (wallet-web) or `/wallet/consent?req=`; else `/wallet/signin?req=`; bad client/redirect → 400 page; other errors → `redirect_uri?error=…&state&iss` |
+| POST /oauth2/login | `{requestId, email, password}` | 200 `{redirectUrl}` + `wallet_sso`; 400 request closed; 401 generic; 423 account-locked (5 failures, 15 min); 429 |
+| POST /oauth2/signup | `{requestId, email, displayName, password}` | 201 `{redirectUrl}` + `wallet_sso` (role USER, wallet + VA created); 400 validation; 409 email-taken; 429 |
+| GET /oauth2/requests/{id} | `wallet_sso` | `{clientName, signedInAs, payment:{merchantName, amountMinor, orderRef, status}, balanceMinor, vaNumber, expiresAt}`; 401 |
+| POST /oauth2/requests/{id}/approve | `wallet_sso` | 200 `{redirectUrl}` (shop `/return?code&state&iss`); 422 insufficient-funds / payment-expired / cannot-pay-own-merchant; 400 closed |
+| POST /oauth2/requests/{id}/deny | `wallet_sso` | 200 `{redirectUrl}` (`?error=access_denied&state&iss`) |
+| POST /oauth2/par | form, client auth, `Idempotency-Key`: `response_type=code, redirect_uri, scope=payment, state, code_challenge, code_challenge_method=S256, authorization_details=[{type:"payment", amount_minor, currency, order_ref}]` | 201 `{request_uri, expires_in}`; 400 `{error}`; 401 invalid_client |
+| POST /oauth2/token | form, client auth: `grant_type=authorization_code, code, redirect_uri, code_verifier` | 200 `{access_token, token_type:"Bearer", expires_in:300, scope, authorization_details:[{payment_id, amount_minor, currency, order_ref}]}`, `no-store`; 400 invalid_grant |
+
+**Merchant API**
+| POST /api/merchant/v1/charges | `Bearer wat_…` | 200 `{id, status:"SUCCEEDED", amountMinor, currency, orderRef}`; repeat → same; 422 insufficient-funds / payment-expired |
+|---|---|---|
+| GET /api/merchant/v1/payment-intents/{id} | client id + secret (Basic) | `{id, status, amountMinor, currency, orderRef}` |
 
 **Bank → wallet webhook:** `POST /api/webhooks/bank`, body
 `{eventId, type:"deposit.completed", reference, vaNumber, amountMinor, currency, occurredAt}`.
@@ -267,15 +315,17 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 Collapsed "Simulate problems": radio None / Don't send webhook / Send webhook twice. Below: last 10 transfers with webhook
 status and a *Resend webhook* button.
 
-**Shop (http://localhost:8070/):** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet*. Return page: "Order paid ✓" or
-"Payment not completed". *Recent orders* lists paid orders only: each click on *Pay with Wallet* opens a PENDING order,
+**Shop (http://localhost:8070/):** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet* (→ the wallet's
+sign-in if needed, then its consent page). Return page: "Order paid ✓", "Payment cancelled", "Not enough money in your
+wallet" or "Payment not completed". *Recent orders* lists paid orders only: each click on *Pay with Wallet* opens a PENDING order,
 and a failed or cancelled payment leaves it open (the customer may top up and pay the same link). PENDING orders older
 than 20 minutes (payment link TTL 15 min + margin) become EXPIRED when the shop page loads; the return page still turns
 an EXPIRED order PAID if the wallet says the payment succeeded.
 
-**Wallet user `/wallet`:** Sign in / Sign up → Dashboard (balance, VA number, *Top up at bank* → the bank's site `?va=…`, *Send*,
+**Wallet user `/wallet`:** Sign in / Sign up (the authorization server's pages, reached through `/auth/login`) → Dashboard (balance, VA number, *Top up at bank* → the bank's site `?va=…`, *Send*,
 recent activity) → Send (email shows name → amount → memo → Review → Confirm → Receipt) → Activity → Transaction detail
-(with ledger lines) → Pay page `/wallet/pay/{id}` (merchant, amount, order, *Pay*, *Cancel*) → back to shop.
+(with ledger lines). Consent page `/wallet/consent?req=` (who asks, amount, order, balance, top-up link when short,
+*Approve $X* / *Cancel*) → back to the shop, which charges.
 
 **Wallet admin `/wallet/admin`:** Reconciliation dashboard (tiles, runs table, *Run now*), run detail (items, resolve
 actions with note), Transaction investigation (search box + filters → result list → timeline view).
@@ -290,7 +340,7 @@ Sign-in sends ADMIN to `/wallet/admin`, USER to `/wallet`. The SPA hides what a 
 4. Send money to another user.
 5. Rejected transfer: insufficient funds, unknown recipient, self, bad amount.
 6. Safe retry: same Idempotency-Key / double click → one movement; duplicate webhook → one deposit.
-7. Shop checkout → wallet pay page → Pay → shop shows paid.
+7. Shop checkout → wallet sign-in (if needed) → consent → Approve → shop redeems the code (PKCE) and charges → paid.
 8. Seller sees the income.
 9. History + detail with ledger lines.
 10. RBAC matrix: USER on admin API → 403, no token → 401, merchant key on user API → 401.

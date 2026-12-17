@@ -37,17 +37,6 @@ export type Recipient = { displayName: string; emailMasked: string }
 /** POST /api/transfers → 201 (200 on replay): the transaction at the top level, same shape as GET /api/transactions/{id}. */
 export type TransferResponse = TransactionDetail
 
-export type PaymentStatus = 'CREATED' | 'SUCCEEDED' | 'EXPIRED'
-export type PaymentView = {
-  id: string
-  merchantName: string
-  amountMinor: number
-  orderRef: string
-  status: PaymentStatus
-  expiresAt: string
-  merchantReturnUrl: string // back to the merchant's site (its return page shows the order status)
-}
-export type ConfirmResponse = { status: PaymentStatus; redirectUrl: string }
 
 // ---- Admin ----
 export type RunStatus = 'RUNNING' | 'CLEAN' | 'ISSUES' | 'FAILED'

@@ -24,6 +24,17 @@
     <p>No money was taken. You can go back to the cart and check out again.</p>
   </div>
 
+  <div th:if="${state == 'CANCELLED'}" class="notice error" id="order-cancelled">
+    <h2>Payment cancelled</h2>
+    <p>You declined the payment in your wallet. No money was taken; you can check out again.</p>
+  </div>
+
+  <div th:if="${state == 'NO_FUNDS'}" class="notice error" id="order-no-funds">
+    <h2>Not enough money in your wallet</h2>
+    <p>No money was taken. <a th:href="${walletUrl + '/wallet/'}" href="#">Open your wallet</a> to top up, then
+      check out again.</p>
+  </div>
+
   <div th:if="${state == 'UNVERIFIED'}" class="notice error" id="order-unverified">
     <h2>We could not check your payment yet</h2>
     <p>The wallet did not answer. Refresh this page in a moment to see the result.</p>

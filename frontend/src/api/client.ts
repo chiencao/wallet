@@ -59,7 +59,7 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   })
 
-  if (response.status === 401 && options.retryOn401 !== false && !path.startsWith('/api/auth/')) {
+  if (response.status === 401 && options.retryOn401 !== false && !path.startsWith('/api/auth/') && !path.startsWith('/oauth2/')) {
     if (await refreshOnce()) return api<T>(path, { ...options, retryOn401: false })
   }
   if (!response.ok) {

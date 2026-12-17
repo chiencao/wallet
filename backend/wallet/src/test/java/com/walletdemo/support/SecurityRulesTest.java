@@ -63,9 +63,15 @@ class SecurityRulesTest {
 
   @Test
   void machineEndpointsNeedTheirOwnCredentials() throws Exception {
-    mvc.perform(post("/api/merchant/v1/payment-intents")).andExpect(status().isUnauthorized());
-    mvc.perform(post("/api/merchant/v1/payment-intents").header("Authorization", "Bearer sk_wrong"))
+    mvc.perform(post("/api/merchant/v1/charges")).andExpect(status().isUnauthorized());
+    mvc.perform(post("/api/merchant/v1/charges").header("Authorization", "Bearer wat_wrong"))
         .andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/merchant/v1/payment-intents/00000000-0000-0000-0000-000000000000")
+            .header("Authorization", "Basic Z2FkZ2V0aHViOndyb25n")) // gadgethub:wrong
+        .andExpect(status().isUnauthorized());
+    // Client credentials alone cannot charge: that needs a token the customer approved.
+    mvc.perform(post("/api/merchant/v1/charges").header("Authorization", TestcontainersConfiguration.shopBasicAuth()))
+        .andExpect(status().isForbidden());
     mvc.perform(post("/internal/jobs/reconcile")).andExpect(status().isUnauthorized());
     mvc.perform(post("/internal/jobs/reconcile").header("Authorization", "Bearer wrong"))
         .andExpect(status().isUnauthorized());
@@ -74,7 +80,7 @@ class SecurityRulesTest {
   @Test
   void validMachineCredentialsPassSecurity() throws Exception {
     mvc.perform(get("/api/merchant/v1/payment-intents/00000000-0000-0000-0000-000000000000")
-            .header("Authorization", "Bearer " + TestcontainersConfiguration.MERCHANT_API_KEY))
+            .header("Authorization", TestcontainersConfiguration.shopBasicAuth()))
         .andExpect(r -> org.assertj.core.api.Assertions.assertThat(r.getResponse().getStatus())
             .isNotIn(401, 403));
   }

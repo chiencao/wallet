@@ -1,7 +1,10 @@
 // nexxo-fp: c9642cfd
 package com.walletdemo.shared.security;
 
+import com.walletdemo.oauth.MerchantAuthFilter;
+import com.walletdemo.oauth.OAuthClients;
 import com.walletdemo.shared.config.AppProperties;
+import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -20,22 +23,28 @@ import org.springframework.security.web.csrf.CsrfFilter;
 
 /**
  * RBAC for every entry point (docs/design.md §3). One filter chain per kind of caller:
- * merchant API key, scheduler token, machine endpoints that verify their own signatures, wallet users (JWT cookie),
+ * merchant (OAuth token or client secret), scheduler token, authorization server, machine endpoints that verify their own signatures, wallet users (JWT cookie),
  * and public web pages. Method security ({@code @PreAuthorize}) and ownership checks add a second layer.
  */
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {
 
-  /** Shop backend: Authorization: Bearer sk_... → ROLE_MERCHANT. */
+  /**
+   * Merchant servers: an OAuth access token for one approved payment (charges) or the client credentials (status).
+   */
   @Bean
   @Order(1)
-  SecurityFilterChain merchantChain(HttpSecurity http, JdbcClient jdbc) throws Exception {
+  SecurityFilterChain merchantChain(HttpSecurity http, JdbcClient jdbc, OAuthClients clients, Clock clock)
+      throws Exception {
     return http.securityMatcher("/api/merchant/**")
         .csrf(c -> c.disable()) // no cookies: API key in a header
         .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-        .addFilterBefore(new MerchantApiKeyFilter(jdbc), AnonymousAuthenticationFilter.class)
-        .authorizeHttpRequests(a -> a.anyRequest().hasRole(Roles.MERCHANT))
+        .addFilterBefore(new MerchantAuthFilter(clients, jdbc, clock), AnonymousAuthenticationFilter.class)
+        .authorizeHttpRequests(a -> a
+            .requestMatchers(HttpMethod.POST, "/api/merchant/v1/charges")
+            .hasAuthority(MerchantAuthFilter.PAYMENT_AUTHORITY)
+            .anyRequest().hasRole(Roles.MERCHANT))
         .exceptionHandling(e -> e.authenticationEntryPoint(ProblemAuthHandlers.unauthorized())
             .accessDeniedHandler(ProblemAuthHandlers.forbidden()))
         .build();
@@ -69,9 +78,26 @@ public class SecurityConfig {
         .build();
   }
 
-  /** Wallet users: JWT access token from the HttpOnly cookie (CSRF-checked) or an Authorization header. */
+  /**
+   * The authorization server and the web app's sign-in redirects. {@code /oauth2/token} and {@code /oauth2/par}
+   * are server-to-server (client secret, no cookies): no CSRF. The sign-in, sign-up and consent calls come from the
+   * wallet's pages with the {@code wallet_sso} cookie: CSRF-checked like the rest of the API.
+   */
   @Bean
   @Order(4)
+  SecurityFilterChain oauthChain(HttpSecurity http) throws Exception {
+    return http.securityMatcher("/oauth2/**", "/auth/**", "/.well-known/oauth-authorization-server")
+        .csrf(c -> c.spa().ignoringRequestMatchers("/oauth2/token", "/oauth2/par"))
+        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+        .exceptionHandling(e -> e.authenticationEntryPoint(ProblemAuthHandlers.unauthorized())
+            .accessDeniedHandler(ProblemAuthHandlers.forbidden()))
+        .build();
+  }
+
+  /** Wallet users: JWT access token from the HttpOnly cookie (CSRF-checked) or an Authorization header. */
+  @Bean
+  @Order(5)
   SecurityFilterChain apiChain(HttpSecurity http, JwtDecoder walletJwtDecoder) throws Exception {
     return http.securityMatcher("/api/**")
         .csrf(c -> c.spa()) // XSRF-TOKEN cookie → X-XSRF-TOKEN header; on top of SameSite=Strict cookies
@@ -83,8 +109,7 @@ public class SecurityConfig {
             .accessDeniedHandler(ProblemAuthHandlers.forbidden()))
         .authorizeHttpRequests(a -> a
             .requestMatchers(HttpMethod.GET, "/api/auth/csrf", "/api/config").permitAll()
-            .requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login", "/api/auth/refresh",
-                "/api/auth/logout").permitAll()
+            .requestMatchers(HttpMethod.POST, "/api/auth/refresh", "/api/auth/logout").permitAll()
             .requestMatchers("/api/me").authenticated()
             .requestMatchers("/api/admin/**").hasRole(Roles.ADMIN)
             .anyRequest().hasRole(Roles.USER))
@@ -95,7 +120,7 @@ public class SecurityConfig {
 
   /** Public web: wallet SPA files, JWKS, health. */
   @Bean
-  @Order(5)
+  @Order(6)
   SecurityFilterChain webChain(HttpSecurity http) throws Exception {
     return http
         .csrf(c -> c.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))

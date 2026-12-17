@@ -18,9 +18,17 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
 
-  public static final String MERCHANT_API_KEY = "sk_test_" + Hashing.randomToken(24);
+  /** The seeded merchant's OAuth client (Gadget Hub): id + secret; the wallet is configured with the hash only. */
+  public static final String SHOP_CLIENT_ID = "gadgethub";
+  public static final String SHOP_CLIENT_SECRET = "sk_test_" + Hashing.randomToken(24);
   public static final String CRON_TOKEN = "cron_test_token";
   public static final String WEBHOOK_SECRET = "whsec_test_secret";
+
+  /** {@code Authorization} header value with the shop's client credentials (client_secret_basic). */
+  public static String shopBasicAuth() {
+    return "Basic " + java.util.Base64.getEncoder().encodeToString(
+        (SHOP_CLIENT_ID + ":" + SHOP_CLIENT_SECRET).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
 
   @Bean
   @ServiceConnection
@@ -39,7 +47,7 @@ public class TestcontainersConfiguration {
       registry.add("app.security.cron-token", () -> CRON_TOKEN);
       registry.add("app.bank.client-private-key", () -> Keys.toBase64(bankClient.getPrivate()));
       registry.add("app.bank.webhook-secret", () -> WEBHOOK_SECRET);
-      registry.add("app.seed-merchant.api-key-sha256", () -> Hashing.sha256Hex(MERCHANT_API_KEY));
+      registry.add("app.seed-merchant.client-secret-sha256", () -> Hashing.sha256Hex(SHOP_CLIENT_SECRET));
     };
   }
 }

@@ -32,7 +32,7 @@ class ErrorHandlingTest {
   @Test
   void wrongTypePathVariableIs400Or404() throws Exception {
     var user = data.user();
-    mvc.perform(get("/api/payments/not-a-uuid").cookie(data.accessCookie(user)))
+    mvc.perform(get("/api/transactions/not-a-uuid").cookie(data.accessCookie(user)))
         .andExpect(r -> org.assertj.core.api.Assertions.assertThat(r.getResponse().getStatus()).isIn(400, 404));
   }
 }

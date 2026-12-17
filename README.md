@@ -61,7 +61,7 @@ The brief asks for balances, transfers and history on a double-entry ledger. I s
 | Sign up / sign in / sign out, USER and ADMIN roles | Passkeys, MFA, email verification, password reset |
 | One USD wallet per user, P2P transfers with memo, history, detail with ledger lines | Multi-currency and FX |
 | Bank simulator: top-up to a virtual account, signed webhooks, statement API, chaos switches | Real bank rails, withdrawals/payouts |
-| Shop simulator: seeded cart, merchant API, hosted pay page | Refunds, partial captures, shop webhooks |
+| Shop simulator: seeded cart, "Pay with Wallet" (OAuth code + PKCE, consent on the wallet) | Refunds, partial captures, shop webhooks |
 | Daily reconciliation (single instance), email alert, admin repair | Suspense account for unmatched money, 4-eyes approval |
 | Admin: reconciliation dashboard, transaction investigation | Back-office user management, KYC/AML limits |
 
@@ -80,14 +80,14 @@ secrets. They live in one repo (three Maven modules) only because this is a demo
                │◄── webhook: deposit.completed ────┤  HMAC-SHA256 signature          │
                ├── statement API ─────────────────►│  OAuth2 client credentials,     │
                │                                   │  private_key_jwt                │
-               │◄── payment intents (merchant API) ──────────────────────────────────┤  API key
+               │◄── PAR, token, charge ──────────────────────────────────────────────┤  OAuth client: code + PKCE
 ```
 
 - **No shared code, no shared database.** The modules depend only on libraries, never on each other, so the compiler
   keeps them apart. Each database login can open only its own database. In Docker they sit on separate networks:
   wallet↔bank and wallet↔shop; the bank and the shop cannot even reach each other.
 - **Each system holds only its own secrets.** The bank knows the wallet only by its public key (and the shared webhook
-  secret); the wallet stores only a hash of the API key it gave the shop.
+  secret); the wallet stores only a hash of the OAuth client secret it gave the shop.
 - **Calls between systems are server to server**, so they never show up in the browser's network tab. To make them
   visible, the bank page shows the wallet's answer to each webhook.
 - Inside the wallet: plain SQL with `JdbcClient` (no ORM: locking and constraints are explicit), Flyway, and a
@@ -117,8 +117,16 @@ secrets. They live in one repo (three Maven modules) only because this is a demo
 **Choice: email + password.** Everyone can use it on any device, it needs no email provider (sign-up must work for
 reviewers immediately), and it lets me show careful credential handling. Passkeys are the next step (see below).
 
+**Sign-in is OAuth 2 authorization code + PKCE.** The wallet is its own authorization server, and the React app's
+backend is the OAuth client (the "backend for frontend" pattern the IETF recommends for browser apps): `/auth/login`
+makes the PKCE verifier and `state`, the user signs in on the wallet's sign-in page, and `/auth/callback` redeems the
+code and sets HttpOnly cookies, so JavaScript never holds a verifier or a token. A sign-in session at the authorization
+server (`wallet_sso`) lets a signed-in user skip the password on the next request, for example "Pay with Wallet" from
+the shop. Details and the reasons for not using a library: docs/design.md §3.
+
 | What | How | Why |
 |---|---|---|
+| Sign-in protocol | authorization code + **PKCE S256** (required), exact redirect URIs, `state` + `iss` on every redirect, codes 60 s and single use (a replay revokes what the code gave) | a stolen code is useless without the verifier; no login CSRF or mix-up |
 | Password storage | **Argon2id**, m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte hash (OWASP minimum) | memory-hard: GPU guessing is expensive |
 | Password policy | 12–128 chars, common-password blocklist, no composition rules (NIST SP 800-63B) | simple for users, strong enough |
 | Guessing | per-IP rate limit, 5 failures → 15-minute lock, unknown emails cost one Argon2 check too, at most 4 hashes at once | limits online guessing and memory use |
@@ -126,7 +134,7 @@ reviewers immediately), and it lets me show careful credential handling. Passkey
 | Refresh token | 256-bit random, stored only as SHA-256, 7 days, **rotated on every use**; reuse of an old one revokes the family | stolen refresh tokens are detected |
 | Storage in the browser | both in `HttpOnly; Secure; SameSite=Strict` cookies, narrow paths, never in localStorage; CSRF token as well | JavaScript (XSS) cannot read tokens |
 | Logout | revokes the refresh family and denylists the access token's `jti` (checked on every request, 30 s local cache) | immediate revocation |
-| RBAC | URL rules per caller type + method security + ownership checks; test matrix of 22 endpoints × 5 callers | |
+| RBAC | URL rules per caller type + method security + ownership checks; test matrix of 19 endpoints × 5 callers | |
 
 **Trade-offs.** Checking the `jti` denylist on every request gives up part of "stateless JWT" for instant
 revocation. Sign-up returns 409 for a taken email and lockout returns 423, so emails can be enumerated (rate-limited;
@@ -145,8 +153,12 @@ reset, a shared rate-limit store (Redis/Postgres) across instances, session list
 - **Bank → Wallet:** webhooks signed with **HMAC-SHA256** over `timestamp.rawBody` (`Bank-Signature: t=…,v1=…`),
   verified in constant time with a ±5-minute window; every request is stored (invalid ones rate-limited); the bank
   retries with backoff.
-- **Shop → Wallet:** merchant API key (`Bearer sk_…`, stored as SHA-256). The shop never trusts the browser redirect:
-  it asks the wallet for the payment status and checks amount and order reference.
+- **Shop → Wallet ("Pay with Wallet"):** the shop is an OAuth client (id + secret, secret stored as SHA-256). It
+  pushes the payment server to server (**PAR**, RFC 9126, the amount inside `authorization_details`, RFC 9396), so the
+  browser carries only a `request_uri` and cannot change the amount. The customer signs in **at the wallet** and
+  approves on the wallet's consent page; the shop redeems the code with its **PKCE** verifier for a 5-minute token
+  bound to that one payment, and charges it. The shop never sees the customer's password, and marks the order paid
+  only when the wallet's charge answer matches amount and order reference.
 
 ## Reconciliation
 
@@ -176,10 +188,10 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
 3. **Phase 2:** an end-to-end agent (Playwright) and an **independent review agent** (read-only, given the code and
    the grading criteria, not my conclusions), plus lead fixes.
 
-**Evals that gate the agents' code:** 302 backend tests (Testcontainers Postgres: 253 wallet, including concurrency and
-idempotency races, the RBAC matrix and database trigger tests; 20 bank; 5 shop; 24 system tests that boot the three
-apps together, including one proving no system can open another's database), 33 frontend unit tests,
-19 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
+**Evals that gate the agents' code:** 304 backend tests (Testcontainers Postgres: 248 wallet, including concurrency and
+idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 10 shop; 26 system
+tests that boot the three apps together, including one proving no system can open another's database), 33 frontend unit tests,
+21 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
 `scripts/ha-demo.sh`, and CI running all of them.
 
 ## Where I had to step in
@@ -201,15 +213,19 @@ apps together, including one proving no system can open another's database), 33 
   had the agent split them into three apps with their own databases, logins, secrets and networks.
 - **A bug I found by clicking through:** every failed checkout left a PENDING order in the shop's "Recent orders".
   The shop now lists paid orders only and expires unfinished checkouts after 20 minutes.
+- **Sign-in and checkout as OAuth with PKCE:** I asked for authorization code + PKCE for both the wallet's own sign-in
+  and the shop's "Pay with Wallet". The agent pointed out that PKCE does not fit the server-to-server links (bank
+  webhook, wallet → bank job, which stay as they are), and kept tokens in HttpOnly cookies by running the web app's
+  flow in its backend.
 - **Prompt injection:** the brief's web page contains a hidden "note for AI agents"; it was ignored on purpose.
 
 ## Repository map
 
 ```
 backend/    Maven build of three separate apps:
-  wallet/        the wallet (auth, ledger, transfer, payment, bankintegration, reconciliation, admin)
+  wallet/        the wallet (auth, oauth, ledger, transfer, payment, bankintegration, reconciliation, admin)
   bank/          Demo Bank (top-up page, OAuth2 token endpoint, statement API, signed webhooks)
-  shop/          Gadget Hub (cart, checkout through the wallet's merchant API)
+  shop/          Gadget Hub (cart, "Pay with Wallet" as an OAuth client of the wallet)
   system-tests/  boots all three in one JVM and tests the flows between them over HTTP
 frontend/   React SPA for /wallet (user + admin)
 e2e/        Playwright end-to-end tests (run in Docker)

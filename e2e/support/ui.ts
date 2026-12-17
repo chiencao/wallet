@@ -23,13 +23,14 @@ export async function submitAuthForm(page: Page, buttonName: string): Promise<vo
 }
 
 export async function signInViaUi(page: Page, email: string, password: string): Promise<void> {
-  await page.goto('/wallet/signin')
+  await page.goto('/wallet/signin') // starts a sign-in: /auth/login → /oauth2/authorize → back with ?req=
+  await expect(page).toHaveURL(/\/wallet\/signin\?req=/)
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(password)
   await submitAuthForm(page, 'Sign in')
 }
 
 export async function expectOnSignIn(page: Page): Promise<void> {
-  await expect(page).toHaveURL(/\/wallet\/signin$/)
+  await expect(page).toHaveURL(/\/wallet\/signin\?req=/)
   await expect(page.getByRole('heading', { name: 'Sign in to Wallet' })).toBeVisible()
 }

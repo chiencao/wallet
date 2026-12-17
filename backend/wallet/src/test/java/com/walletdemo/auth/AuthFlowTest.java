@@ -10,6 +10,7 @@ import static com.walletdemo.auth.AuthTestSupport.randomIp;
 import static com.walletdemo.auth.AuthTestSupport.refresh;
 import static com.walletdemo.auth.AuthTestSupport.setCookieHeader;
 import static com.walletdemo.auth.AuthTestSupport.signup;
+import static com.walletdemo.auth.AuthTestSupport.startSignIn;
 import static com.walletdemo.auth.AuthTestSupport.uniqueEmail;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -47,8 +48,8 @@ class AuthFlowTest {
   @CsvSource({"alice@demo.local, USER", "ADMIN@demo.local, ADMIN"})
   void seededUsersCanSignInWithTheDemoPassword(String email, String role) throws Exception {
     var result = login(mvc, email, props.demo().password());
-    assertThat(result.getResponse().getStatus()).isEqualTo(200);
-    mvc.perform(get("/api/me").cookie(access(result.getResponse())))
+    assertThat(result.status()).isEqualTo(200);
+    mvc.perform(get("/api/me").cookie(access(result.session())))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.email").value(email.toLowerCase()))
         .andExpect(jsonPath("$.role").value(role));
@@ -59,12 +60,11 @@ class AuthFlowTest {
   @Test
   void signupCreatesUserAndWalletAndSignsIn() throws Exception {
     String email = uniqueEmail();
-    var response = signup(mvc, "  " + email.toUpperCase() + " ", STRONG_PASSWORD).getResponse();
-    assertThat(response.getStatus()).isEqualTo(201);
-    assertThat(response.getContentAsString()).contains("\"email\":\"" + email + "\"", "\"role\":\"USER\"")
-        .doesNotContain("password", "token");
+    var attempt = signup(mvc, "  " + email.toUpperCase() + " ", STRONG_PASSWORD);
+    assertThat(attempt.status()).isEqualTo(201);
+    assertThat(attempt.page().getContentAsString()).contains("redirectUrl").doesNotContain("password", "token");
 
-    mvc.perform(get("/api/me").cookie(access(response)))
+    mvc.perform(get("/api/me").cookie(access(attempt.session())))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.email").value(email))
         .andExpect(jsonPath("$.displayName").value("Test Person"))
@@ -90,9 +90,10 @@ class AuthFlowTest {
       "VALID               | Test Person | Qwerty123456          | password"})
   void signupRejectsInvalidInput(String email, String name, String password, String field) throws Exception {
     String realEmail = "VALID".equals(email) ? uniqueEmail() : email;
-    mvc.perform(post("/api/auth/signup").with(csrf()).with(fromIp(randomIp()))
+    mvc.perform(post("/oauth2/signup").with(csrf()).with(fromIp(randomIp()))
             .contentType(MediaType.APPLICATION_JSON)
-            .content(json("email", realEmail, "displayName", name, "password", password)))
+            .content(json("requestId", startSignIn(mvc).requestId(), "email", realEmail, "displayName", name,
+                "password", password)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.type").value("/problems/validation"))
         .andExpect(jsonPath("$.errors[0].field").value(field));
@@ -100,9 +101,10 @@ class AuthFlowTest {
 
   @Test
   void signupRejectsTooLongPasswordAndName() throws Exception {
-    mvc.perform(post("/api/auth/signup").with(csrf()).with(fromIp(randomIp()))
+    mvc.perform(post("/oauth2/signup").with(csrf()).with(fromIp(randomIp()))
             .contentType(MediaType.APPLICATION_JSON)
-            .content(json("email", uniqueEmail(), "displayName", "x".repeat(61), "password", "a".repeat(129))))
+            .content(json("requestId", startSignIn(mvc).requestId(), "email", uniqueEmail(), "displayName",
+                "x".repeat(61), "password", "a".repeat(129))))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errors.length()").value(2));
   }
@@ -110,16 +112,16 @@ class AuthFlowTest {
   @Test
   void signupWithTakenEmailIsConflict() throws Exception {
     String email = uniqueEmail();
-    assertThat(signup(mvc, email, STRONG_PASSWORD).getResponse().getStatus()).isEqualTo(201);
-    var second = signup(mvc, email.toUpperCase(), STRONG_PASSWORD).getResponse();
+    assertThat(signup(mvc, email, STRONG_PASSWORD).status()).isEqualTo(201);
+    var second = signup(mvc, email.toUpperCase(), STRONG_PASSWORD).page();
     assertThat(second.getStatus()).isEqualTo(409);
     assertThat(second.getContentAsString()).contains("/problems/email-taken");
-    assertThat(setCookieHeader(second, AuthCookies.ACCESS)).isNull();
+    assertThat(setCookieHeader(second, SsoSessions.COOKIE)).isNull();
   }
 
   @Test
   void malformedBodyIsBadRequest() throws Exception {
-    mvc.perform(post("/api/auth/login").with(csrf()).with(fromIp(randomIp()))
+    mvc.perform(post("/oauth2/login").with(csrf()).with(fromIp(randomIp()))
             .contentType(MediaType.APPLICATION_JSON).content("{not json"))
         .andExpect(status().isBadRequest());
   }
@@ -131,15 +133,15 @@ class AuthFlowTest {
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
 
-    var wrongPassword = login(mvc, email, "not-my-password-at-all").getResponse();
+    var wrongPassword = login(mvc, email, "not-my-password-at-all").page();
     String unknownEmail = uniqueEmail();
-    var unknown = login(mvc, unknownEmail, "not-my-password-at-all").getResponse();
+    var unknown = login(mvc, unknownEmail, "not-my-password-at-all").page();
 
     assertThat(wrongPassword.getStatus()).isEqualTo(401);
     assertThat(unknown.getStatus()).isEqualTo(401);
     assertThat(wrongPassword.getContentAsString()).isEqualTo(unknown.getContentAsString())
         .contains("Invalid email or password.");
-    assertThat(setCookieHeader(wrongPassword, AuthCookies.ACCESS)).isNull();
+    assertThat(setCookieHeader(wrongPassword, SsoSessions.COOKIE)).isNull();
 
     // Unknown email: audited without an actor; the password is never stored.
     assertThat(jdbc.sql("""
@@ -157,15 +159,15 @@ class AuthFlowTest {
     UUID userId = userId(email);
 
     for (int i = 1; i <= 4; i++) {
-      assertThat(login(mvc, email, "wrong-password-" + i).getResponse().getStatus()).isEqualTo(401);
+      assertThat(login(mvc, email, "wrong-password-" + i).status()).isEqualTo(401);
     }
-    var fifth = login(mvc, email, "wrong-password-5").getResponse();
+    var fifth = login(mvc, email, "wrong-password-5").page();
     assertThat(fifth.getStatus()).isEqualTo(423);
     assertThat(fifth.getContentAsString()).contains("/problems/account-locked", "15 minutes");
     assertThat(auditCount(userId, "LOGIN_LOCKED")).isEqualTo(1);
 
     // Even the right password is refused while locked.
-    assertThat(login(mvc, email, STRONG_PASSWORD).getResponse().getStatus()).isEqualTo(423);
+    assertThat(login(mvc, email, STRONG_PASSWORD).status()).isEqualTo(423);
     Long minutes = jdbc.sql("""
             SELECT round(extract(epoch FROM locked_until - now()) / 60) FROM wallet.users WHERE id = :id""")
         .param("id", userId).query(Long.class).single();
@@ -174,7 +176,7 @@ class AuthFlowTest {
     // When the lock expires the right password works and the counter is reset.
     jdbc.sql("UPDATE wallet.users SET locked_until = now() - interval '1 second' WHERE id = :id")
         .param("id", userId).update();
-    assertThat(login(mvc, email, STRONG_PASSWORD).getResponse().getStatus()).isEqualTo(200);
+    assertThat(login(mvc, email, STRONG_PASSWORD).status()).isEqualTo(200);
     assertThat(jdbc.sql("SELECT failed_login_count FROM wallet.users WHERE id = :id").param("id", userId)
         .query(Integer.class).single()).isZero();
   }
@@ -186,25 +188,26 @@ class AuthFlowTest {
     for (int i = 0; i < 4; i++) {
       login(mvc, email, "wrong-password");
     }
-    assertThat(login(mvc, email, STRONG_PASSWORD).getResponse().getStatus()).isEqualTo(200);
+    assertThat(login(mvc, email, STRONG_PASSWORD).status()).isEqualTo(200);
     for (int i = 0; i < 4; i++) {
-      assertThat(login(mvc, email, "wrong-password").getResponse().getStatus()).isEqualTo(401);
+      assertThat(login(mvc, email, "wrong-password").status()).isEqualTo(401);
     }
   }
 
   @Test
   void tooManyAttemptsFromOneIpAreRateLimited() throws Exception {
     String ip = randomIp();
-    for (int i = 0; i < AuthController.ATTEMPTS_PER_MINUTE; i++) {
-      assertThat(login(mvc, uniqueEmail(), "whatever-password", ip).getResponse().getStatus()).isEqualTo(401);
+    for (int i = 0; i < com.walletdemo.oauth.SignInController.ATTEMPTS_PER_MINUTE; i++) {
+      assertThat(login(mvc, uniqueEmail(), "whatever-password", ip).status()).isEqualTo(401);
     }
-    mvc.perform(post("/api/auth/login").with(csrf()).with(fromIp(ip))
-            .contentType(MediaType.APPLICATION_JSON).content(json("email", uniqueEmail(), "password", "x")))
+    mvc.perform(post("/oauth2/login").with(csrf()).with(fromIp(ip))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json("requestId", startSignIn(mvc).requestId(), "email", uniqueEmail(), "password", "x")))
         .andExpect(status().isTooManyRequests())
         .andExpect(header().exists("Retry-After"))
         .andExpect(jsonPath("$.type").value("/problems/rate-limited"));
     // Another IP is not affected.
-    assertThat(login(mvc, uniqueEmail(), "whatever-password").getResponse().getStatus()).isEqualTo(401);
+    assertThat(login(mvc, uniqueEmail(), "whatever-password").status()).isEqualTo(401);
   }
 
   // ------------------------------------------------------------------ cookies
@@ -213,9 +216,12 @@ class AuthFlowTest {
   void tokenCookiesAreHttpOnlySameSiteStrictAndScoped() throws Exception {
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
-    var response = login(mvc, email, STRONG_PASSWORD).getResponse();
-    assertThat(response.getStatus()).isEqualTo(200);
-    assertThat(response.getContentAsString()).doesNotContain(access(response).getValue());
+    var attempt = login(mvc, email, STRONG_PASSWORD);
+    assertThat(attempt.status()).isEqualTo(200);
+    var response = attempt.session(); // the callback: 302 to the app, tokens only in Set-Cookie
+    assertThat(response.getStatus()).isEqualTo(302);
+    assertThat(response.getRedirectedUrl()).isEqualTo("/wallet/");
+    assertThat(attempt.page().getContentAsString()).doesNotContain(access(response).getValue());
 
     String accessHeader = setCookieHeader(response, AuthCookies.ACCESS);
     String refreshHeader = setCookieHeader(response, AuthCookies.REFRESH);
@@ -235,7 +241,7 @@ class AuthFlowTest {
   void refreshRotatesAndReuseOfAnOldTokenRevokesTheFamily() throws Exception {
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
-    var loginResponse = login(mvc, email, STRONG_PASSWORD).getResponse();
+    var loginResponse = login(mvc, email, STRONG_PASSWORD).session();
     Cookie r1 = refresh(loginResponse);
 
     var first = refreshWith(r1);
@@ -260,7 +266,7 @@ class AuthFlowTest {
   void expiredOrUnknownRefreshTokenIsRejected() throws Exception {
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
-    Cookie r1 = refresh(login(mvc, email, STRONG_PASSWORD).getResponse());
+    Cookie r1 = refresh(login(mvc, email, STRONG_PASSWORD).session());
     jdbc.sql("UPDATE wallet.refresh_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = :h")
         .param("h", com.walletdemo.shared.crypto.Hashing.sha256Hex(r1.getValue())).update();
 
@@ -275,10 +281,14 @@ class AuthFlowTest {
     signup(mvc, email, STRONG_PASSWORD);
     Cookie garbage = new Cookie(AuthCookies.ACCESS, "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.bad");
 
-    var loginResponse = mvc.perform(post("/api/auth/login").with(csrf()).with(fromIp(randomIp())).cookie(garbage)
-            .contentType(MediaType.APPLICATION_JSON).content(json("email", email, "password", STRONG_PASSWORD)))
+    var flow = startSignIn(mvc, garbage);
+    var page = mvc.perform(post("/oauth2/login").with(csrf()).with(fromIp(randomIp())).cookie(garbage)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json("requestId", flow.requestId(), "email", email, "password", STRONG_PASSWORD)))
         .andReturn().getResponse();
-    assertThat(loginResponse.getStatus()).isEqualTo(200);
+    assertThat(page.getStatus()).isEqualTo(200);
+    var loginResponse = AuthTestSupport.finish(mvc, flow, page, garbage);
+    assertThat(access(loginResponse).getValue()).isNotBlank();
 
     mvc.perform(post("/api/auth/refresh").with(csrf()).cookie(garbage, refresh(loginResponse)))
         .andExpect(status().isNoContent());
@@ -290,7 +300,7 @@ class AuthFlowTest {
   void logoutRevokesTheAccessTokenAndTheRefreshFamily() throws Exception {
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
-    var loginResponse = login(mvc, email, STRONG_PASSWORD).getResponse();
+    var loginResponse = login(mvc, email, STRONG_PASSWORD).session();
     Cookie a1 = access(loginResponse);
     Cookie r1 = refresh(loginResponse);
     // A second refresh token of the same family (after one rotation) must die too.
@@ -322,7 +332,7 @@ class AuthFlowTest {
     // Idle > 15 min: the browser has dropped the access cookie; only the refresh cookie is sent.
     String email = uniqueEmail();
     signup(mvc, email, STRONG_PASSWORD);
-    Cookie r1 = refresh(login(mvc, email, STRONG_PASSWORD).getResponse());
+    Cookie r1 = refresh(login(mvc, email, STRONG_PASSWORD).session());
 
     var logout = mvc.perform(post("/api/auth/logout").with(csrf()).cookie(r1)).andReturn().getResponse();
     assertThat(logout.getStatus()).isEqualTo(204);

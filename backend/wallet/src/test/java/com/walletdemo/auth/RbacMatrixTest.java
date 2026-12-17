@@ -42,6 +42,10 @@ class RbacMatrixTest {
   enum Caller { ANONYMOUS, USER, ADMIN, MERCHANT, CRON }
 
   private static final Set<Caller> PUBLIC = EnumSet.of(Caller.ANONYMOUS, Caller.USER, Caller.ADMIN);
+  /** Public, and a Basic header (merchant) is simply ignored there, so the caller counts as anonymous. */
+  private static final Set<Caller> PUBLIC_API = EnumSet.of(Caller.ANONYMOUS, Caller.USER, Caller.ADMIN, Caller.MERCHANT);
+  /** The authorization server's chain reads no Authorization header at all. */
+  private static final Set<Caller> ANYONE = EnumSet.allOf(Caller.class);
   private static final Set<Caller> SIGNED_IN = EnumSet.of(Caller.USER, Caller.ADMIN);
   private static final Set<Caller> USER_ONLY = EnumSet.of(Caller.USER);
   private static final Set<Caller> ADMIN_ONLY = EnumSet.of(Caller.ADMIN);
@@ -60,10 +64,11 @@ class RbacMatrixTest {
 
   static final List<Endpoint> ENDPOINTS = List.of(
       // Wallet user API: auth (public). Bodies are invalid on purpose (login: unreadable JSON → 400).
-      new Endpoint(HttpMethod.POST, "/api/auth/signup", "{}", PUBLIC),
-      new Endpoint(HttpMethod.POST, "/api/auth/login", "{bad", PUBLIC),
-      new Endpoint(HttpMethod.POST, "/api/auth/refresh", null, PUBLIC),
-      new Endpoint(HttpMethod.POST, "/api/auth/logout", null, PUBLIC), // works without a valid access token
+      // Authorization server sign-in (public; its own checks). Bodies are invalid on purpose.
+      new Endpoint(HttpMethod.POST, "/oauth2/login", "{bad", ANYONE),
+      new Endpoint(HttpMethod.POST, "/oauth2/signup", "{}", ANYONE),
+      new Endpoint(HttpMethod.POST, "/api/auth/refresh", null, PUBLIC_API),
+      new Endpoint(HttpMethod.POST, "/api/auth/logout", null, PUBLIC_API), // works without a valid access token
       new Endpoint(HttpMethod.GET, "/api/me", null, SIGNED_IN),
       // Wallet user API: money (USER only; ADMIN has no money-moving endpoints).
       new Endpoint(HttpMethod.GET, "/api/wallet", null, USER_ONLY),
@@ -71,10 +76,7 @@ class RbacMatrixTest {
       new Endpoint(HttpMethod.POST, "/api/transfers", "{}", USER_ONLY),
       new Endpoint(HttpMethod.GET, "/api/transactions?limit=20", null, USER_ONLY),
       new Endpoint(HttpMethod.GET, "/api/transactions/" + ID, null, USER_ONLY),
-      new Endpoint(HttpMethod.GET, "/api/payments/" + ID, null, USER_ONLY),
-      new Endpoint(HttpMethod.POST, "/api/payments/" + ID + "/confirm", null, USER_ONLY),
-      // Merchant API (Bearer sk_...).
-      new Endpoint(HttpMethod.POST, "/api/merchant/v1/payment-intents", "{}", MERCHANT_ONLY),
+      // Merchant API with client credentials (HTTP Basic). Charges need an OAuth token: PaymentAuthorizationTest.
       new Endpoint(HttpMethod.GET, "/api/merchant/v1/payment-intents/" + ID, null, MERCHANT_ONLY),
       // Admin API.
       new Endpoint(HttpMethod.GET, "/api/admin/reconciliation/summary", null, ADMIN_ONLY),
@@ -132,7 +134,7 @@ class RbacMatrixTest {
       case ANONYMOUS -> builder;
       case USER -> builder.cookie(data.accessCookie(data.user()));
       case ADMIN -> builder.cookie(data.accessCookie(data.admin()));
-      case MERCHANT -> builder.header("Authorization", "Bearer " + TestcontainersConfiguration.MERCHANT_API_KEY);
+      case MERCHANT -> builder.header("Authorization", TestcontainersConfiguration.shopBasicAuth());
       case CRON -> builder.header("Authorization", "Bearer " + TestcontainersConfiguration.CRON_TOKEN);
     };
   }

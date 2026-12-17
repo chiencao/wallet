@@ -24,8 +24,8 @@ ec_pair JWT          # wallet access tokens (ES256)
 ec_pair CLIENT       # wallet's private_key_jwt key; the bank registers the public half
 ec_pair BANKTOKEN    # bank's own access-token signing key
 WEBHOOK_SECRET="whsec_$(openssl rand -hex 32)"           # bank signs webhooks, wallet verifies (HMAC-SHA256)
-MERCHANT_KEY="sk_$(openssl rand -hex 32)"                # issued by the wallet to the shop
-MERCHANT_KEY_SHA256="$(printf '%s' "$MERCHANT_KEY" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+SHOP_SECRET="sk_$(openssl rand -hex 32)"                 # the shop's OAuth client secret, issued by the wallet
+SHOP_SECRET_SHA256="$(printf '%s' "$SHOP_SECRET" | openssl dgst -sha256 -r | cut -d' ' -f1)"
 CRON_TOKEN="$(openssl rand -hex 32)"
 stamp="# generated $(date -u +%Y-%m-%dT%H:%M:%SZ): DEV/DEMO secrets, never commit"
 
@@ -35,7 +35,7 @@ wallet() {
   echo "APP_JWT_PUBLIC_KEY=$JWT_PUB"
   echo "APP_BANK_CLIENT_PRIVATE_KEY=$CLIENT_PRIV"
   echo "APP_BANK_WEBHOOK_SECRET=$WEBHOOK_SECRET"
-  echo "APP_MERCHANT_API_KEY_SHA256=$MERCHANT_KEY_SHA256"
+  echo "APP_SHOP_CLIENT_SECRET_SHA256=$SHOP_SECRET_SHA256"
   echo "APP_CRON_TOKEN=$CRON_TOKEN"
 }
 bank() {
@@ -47,7 +47,7 @@ bank() {
 }
 shop() {
   echo "$stamp"
-  echo "SHOP_MERCHANT_API_KEY=$MERCHANT_KEY"
+  echo "SHOP_CLIENT_SECRET=$SHOP_SECRET"
 }
 
 if [ $# -ge 1 ]; then

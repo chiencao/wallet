@@ -54,16 +54,37 @@ export async function post(req: APIRequestContext, path: string, data?: unknown,
 }
 
 /**
- * Signs up through the API. Pass `page.request` (or `context.request`) so the session cookies land in the browser
- * context: the next page.goto('/wallet/') is then signed in.
+ * Sign-in is OAuth code + PKCE run by the wallet backend (docs/design.md §3): GET /auth/login follows the redirects
+ * to the sign-in page (/wallet/signin?req=...); the page's API answers with the callback URL, which sets the session
+ * cookies. Pass `page.request` (or `context.request`) so the cookies land in the browser context: the next
+ * page.goto('/wallet/') is then signed in.
  */
+async function startSignIn(req: APIRequestContext): Promise<string> {
+  const res = await req.get('/auth/login')
+  const requestId = new URL(res.url()).searchParams.get('req')
+  expect(requestId, `sign-in page URL ${res.url()}`).toBeTruthy()
+  return requestId!
+}
+
+/** Follows the sign-in page API's redirectUrl: the callback redeems the code and sets the session cookies. */
+async function finishSignIn(req: APIRequestContext, page: APIResponse): Promise<void> {
+  const { redirectUrl } = await page.json()
+  const res = await req.get(redirectUrl)
+  expect(res.ok(), `callback ${res.url()}`).toBe(true)
+}
+
 export async function apiSignUp(req: APIRequestContext, user: User): Promise<void> {
-  const res = await withRateLimitRetry(async () => post(req, '/api/auth/signup', user))
+  const res = await withRateLimitRetry(async () => post(req, '/oauth2/signup', { requestId: await startSignIn(req), ...user }))
   expect(res.status(), `sign up ${user.email}: ${await res.text()}`).toBe(201)
+  await finishSignIn(req, res)
 }
 
 export async function apiSignIn(req: APIRequestContext, email: string, password: string): Promise<APIResponse> {
-  return withRateLimitRetry(async () => post(req, '/api/auth/login', { email, password }))
+  // A context already signed in at the wallet would skip the password (sign-in session): end it first.
+  if (await cookie(req, 'wallet_sso')) await post(req, '/api/auth/logout')
+  const res = await withRateLimitRetry(async () => post(req, '/oauth2/login', { requestId: await startSignIn(req), email, password }))
+  if (res.status() === 200) await finishSignIn(req, res)
+  return res
 }
 
 export async function apiSignInOk(req: APIRequestContext, email: string, password: string): Promise<void> {

@@ -15,18 +15,23 @@ import com.gadgethub.ShopProperties;
 import com.gadgethub.ShopService;
 import com.gadgethub.ShopStore;
 import com.gadgethub.WalletMerchantClient;
+import com.jayway.jsonpath.JsonPath;
+import com.walletdemo.auth.SsoSessions;
 import com.walletdemo.support.TestData.TestUser;
+import jakarta.servlet.http.Cookie;
+import java.net.URI;
 import java.time.Clock;
-import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.util.UriComponentsBuilder;
 
 /**
- * Use case 7 across two systems over real HTTP: the shop's server calls the wallet's merchant API with its API key, the
- * customer confirms on the wallet (pay page API), and the shop's return page asks the wallet for the status.
+ * Use case 7 across two systems over real HTTP, "Pay with Wallet" as OAuth (authorization code + PKCE): the shop's
+ * server pushes the payment to the wallet (PAR), the customer approves it on the wallet, the shop's return page
+ * redeems the code with its verifier and charges with the token. The test plays the customer's browser.
  */
 class ShopCheckoutTest extends SystemTest {
 
@@ -34,16 +39,55 @@ class ShopCheckoutTest extends SystemTest {
 
   /** The shop's controller with a wallet client pointing elsewhere (e.g. a wallet that is down). */
   MockMvc shopWithWalletAt(String walletBaseUrl) {
-    var client = new WalletMerchantClient(shop.getBean(RestClient.Builder.class), walletBaseUrl,
-        Systems.MERCHANT_API_KEY);
-    var service = new ShopService(shop.getBean(ShopStore.class), client, shop.getBean(ShopProperties.class),
-        Clock.systemUTC());
-    return MockMvcBuilders.standaloneSetup(new ShopController(service)).build();
+    ShopProperties props = shop.getBean(ShopProperties.class);
+    var client = new WalletMerchantClient(shop.getBean(RestClient.Builder.class), props, walletBaseUrl);
+    var service = new ShopService(shop.getBean(ShopStore.class), client, props, Clock.systemUTC());
+    return MockMvcBuilders.standaloneSetup(new ShopController(service, props)).build();
   }
 
-  String orderStatus(UUID paymentId) {
-    return shopDb.sql("SELECT status FROM shop.orders WHERE wallet_payment_id = :p").param("p", paymentId)
+  /** One checkout as the browser sees it: the wallet URL the shop sent it to, and the order behind it. */
+  record Checkout(String authorizeUrl, String orderRef, String state) {}
+
+  Checkout checkout() throws Exception {
+    String location = shopMvc.perform(post("/checkout").with(csrf()))
+        .andExpect(status().is3xxRedirection())
+        .andReturn().getResponse().getRedirectedUrl();
+    var order = shopDb.sql("SELECT order_ref, oauth_state FROM shop.orders ORDER BY created_at DESC LIMIT 1")
+        .query((rs, n) -> new String[] {rs.getString(1), rs.getString(2)}).single();
+    return new Checkout(location, order[0], order[1]);
+  }
+
+  /** A customer signed in at the wallet (sign-in session cookie), with {@code cents} in the wallet. */
+  Cookie signedInCustomer(TestUser user, long cents) {
+    if (cents > 0) {
+      data.fund(user, cents);
+    }
+    return new Cookie(SsoSessions.COOKIE, wallet.getBean(SsoSessions.class).start(user.id()));
+  }
+
+  /** Browser at the wallet's authorize URL → consent page; returns the request id. */
+  String openConsent(Checkout checkout, Cookie sso) throws Exception {
+    String consent = walletMvc.perform(get(URI.create(checkout.authorizeUrl())).cookie(sso))
+        .andReturn().getResponse().getRedirectedUrl();
+    assertThat(consent).startsWith("/wallet/consent?req=");
+    return consent.substring("/wallet/consent?req=".length());
+  }
+
+  /** The customer answers on the consent page; returns the redirect back to the shop. */
+  String answer(String requestId, String decision, Cookie sso) throws Exception {
+    var response = walletMvc.perform(post("/oauth2/requests/{id}/{d}", requestId, decision).cookie(sso).with(csrf()))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    return JsonPath.read(response.getContentAsString(), "$.redirectUrl");
+  }
+
+  String orderStatus(String orderRef) {
+    return shopDb.sql("SELECT status FROM shop.orders WHERE order_ref = :r").param("r", orderRef)
         .query(String.class).single();
+  }
+
+  void backdateOrder(String orderRef, int minutes) {
+    shopDb.sql("UPDATE shop.orders SET created_at = created_at - make_interval(mins => :m) WHERE order_ref = :r")
+        .param("m", minutes).param("r", orderRef).update();
   }
 
   @Test
@@ -64,95 +108,118 @@ class ShopCheckoutTest extends SystemTest {
   }
 
   @Test
-  void checkoutPayReturnMarksOrderPaid() throws Exception {
-    String location = shopMvc.perform(post("/checkout").with(csrf()))
-        .andExpect(status().is3xxRedirection())
-        .andReturn().getResponse().getRedirectedUrl();
-    assertThat(location).startsWith(walletUrl + "/wallet/pay/");
-    UUID paymentId = UUID.fromString(location.substring(location.lastIndexOf('/') + 1));
-    assertThat(orderStatus(paymentId)).isEqualTo("PENDING");
-
-    // Back before paying (e.g. "Cancel" on the pay page): not paid.
-    shopMvc.perform(get("/return").param("paymentId", paymentId.toString()))
-        .andExpect(view().name("shop/return"))
-        .andExpect(model().attribute("state", "NOT_COMPLETED"));
-    assertThat(orderStatus(paymentId)).isEqualTo("PENDING");
+  void checkoutApproveReturnMarksOrderPaid() throws Exception {
+    Checkout checkout = checkout();
+    // The browser carries only a reference to the pushed request: no amount it could change.
+    assertThat(checkout.authorizeUrl()).startsWith(walletUrl + "/oauth2/authorize?client_id=gadgethub&request_uri=")
+        .doesNotContain("amount", "9800");
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PENDING");
 
     TestUser alice = data.user();
-    data.fund(alice, 10_000);
-    walletMvc.perform(post("/api/payments/{id}/confirm", paymentId).cookie(data.accessCookie(alice)).with(csrf()))
-        .andExpect(status().isOk());
+    Cookie sso = signedInCustomer(alice, 10_000);
+    String requestId = openConsent(checkout, sso);
+    walletMvc.perform(get("/oauth2/requests/{id}", requestId).cookie(sso))
+        .andExpect(status().isOk())
+        .andExpect(content().string(Matchers.containsString("\"amountMinor\":9800")))
+        .andExpect(content().string(Matchers.containsString(checkout.orderRef())));
 
-    shopMvc.perform(get("/return").param("paymentId", paymentId.toString()))
+    String back = answer(requestId, "approve", sso);
+    assertThat(back).startsWith(Systems.url(systems.shopPort) + "/return?code=")
+        .contains("state=" + checkout.state());
+    assertThat(data.balance(alice)).isEqualTo(10_000); // approving moves nothing; the shop's charge does
+
+    // The shop's return page redeems the code (+ PKCE verifier) and charges, server to server.
+    shopMvc.perform(get(URI.create(back)))
         .andExpect(model().attribute("state", "PAID"));
-    assertThat(orderStatus(paymentId)).isEqualTo("PAID");
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PAID");
     assertThat(data.balance(alice)).isEqualTo(200);
 
-    // The real page (full app) renders the paid order; it is PAID in the shop DB, so no wallet call is needed.
-    shopMvc.perform(get("/return").param("paymentId", paymentId.toString()))
+    // Reloading the return page (the code is spent) still shows the paid order, without charging again.
+    shopMvc.perform(get(URI.create(back)))
         .andExpect(status().isOk())
         .andExpect(content().string(Matchers.containsString("Order paid ✓")))
         .andExpect(content().string(Matchers.containsString("$98.00")));
-    shopMvc.perform(get("/")).andExpect(content().string(Matchers.containsString("PAID")));
-  }
-
-  UUID checkout() throws Exception {
-    String location = shopMvc.perform(post("/checkout").with(csrf())).andReturn().getResponse().getRedirectedUrl();
-    return UUID.fromString(location.substring(location.lastIndexOf('/') + 1));
-  }
-
-  String orderRef(UUID paymentId) {
-    return shopDb.sql("SELECT order_ref FROM shop.orders WHERE wallet_payment_id = :p").param("p", paymentId)
-        .query(String.class).single();
-  }
-
-  void backdateOrder(UUID paymentId, int minutes) {
-    shopDb.sql("UPDATE shop.orders SET created_at = created_at - make_interval(mins => :m) WHERE wallet_payment_id = :p")
-        .param("m", minutes).param("p", paymentId).update();
+    assertThat(data.balance(alice)).isEqualTo(200);
+    shopMvc.perform(get("/")).andExpect(content().string(Matchers.containsString(checkout.orderRef())));
   }
 
   @Test
-  void failedPaymentDoesNotShowUpInRecentOrders() throws Exception {
-    UUID paymentId = checkout();
-    TestUser broke = data.user(); // no money: confirm fails with insufficient funds, the payment stays open
-    walletMvc.perform(post("/api/payments/{id}/confirm", paymentId).cookie(data.accessCookie(broke)).with(csrf()))
-        .andExpect(status().isUnprocessableEntity());
+  void aStolenCodeIsUselessWithoutTheShopsVerifier() throws Exception {
+    Checkout checkout = checkout();
+    TestUser alice = data.user();
+    Cookie sso = signedInCustomer(alice, 10_000);
+    String back = answer(openConsent(checkout, sso), "approve", sso);
+    String code = UriComponentsBuilder.fromUriString(back).build().getQueryParams().getFirst("code");
+
+    // Someone who intercepted the redirect tries the code with the shop's credentials but a guessed verifier.
+    String body = "grant_type=authorization_code&code=" + code + "&redirect_uri="
+        + java.net.URLEncoder.encode(shop.getBean(ShopProperties.class).redirectUri(), "UTF-8")
+        + "&code_verifier=" + com.walletdemo.shared.crypto.Hashing.randomToken(32);
+    walletMvc.perform(post("/oauth2/token").contentType("application/x-www-form-urlencoded").content(body)
+            .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
+                ("gadgethub:" + Systems.SHOP_CLIENT_SECRET).getBytes())))
+        .andExpect(status().isBadRequest());
+    assertThat(data.balance(alice)).isEqualTo(10_000);
+
+    // The real shop, with its verifier, completes the payment.
+    shopMvc.perform(get(URI.create(back))).andExpect(model().attribute("state", "PAID"));
+  }
+
+  @Test
+  void declinedPaymentShowsCancelledAndTakesNoMoney() throws Exception {
+    Checkout checkout = checkout();
+    TestUser alice = data.user();
+    Cookie sso = signedInCustomer(alice, 10_000);
+    String back = answer(openConsent(checkout, sso), "deny", sso);
+    assertThat(back).contains("error=access_denied");
+
+    shopMvc.perform(get(URI.create(back)))
+        .andExpect(status().isOk())
+        .andExpect(content().string(Matchers.containsString("Payment cancelled")));
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PENDING");
+    assertThat(data.balance(alice)).isEqualTo(10_000);
+  }
+
+  @Test
+  void notEnoughMoneyIsShownOnTheWalletAndTheOrderNeverListed() throws Exception {
+    Checkout checkout = checkout();
+    TestUser broke = data.user();
+    Cookie sso = signedInCustomer(broke, 0);
+    String requestId = openConsent(checkout, sso);
+    walletMvc.perform(post("/oauth2/requests/{id}/approve", requestId).cookie(sso).with(csrf()))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(content().string(Matchers.containsString("insufficient-funds")));
 
     shopMvc.perform(get("/"))
         .andExpect(status().isOk())
-        .andExpect(content().string(Matchers.not(Matchers.containsString(orderRef(paymentId)))));
-    assertThat(orderStatus(paymentId)).isEqualTo("PENDING"); // still payable: top up and come back
+        .andExpect(content().string(Matchers.not(Matchers.containsString(checkout.orderRef()))));
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PENDING"); // still payable: top up and approve
 
     // Never paid within the payment window: the shop closes the order.
-    backdateOrder(paymentId, 21);
+    backdateOrder(checkout.orderRef(), 21);
     shopMvc.perform(get("/")).andExpect(status().isOk());
-    assertThat(orderStatus(paymentId)).isEqualTo("EXPIRED");
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("EXPIRED");
   }
 
   @Test
-  void paymentConfirmedJustBeforeTheShopGaveUpStillMarksTheOrderPaid() throws Exception {
-    UUID paymentId = checkout();
+  void paymentApprovedJustBeforeTheShopGaveUpStillMarksTheOrderPaid() throws Exception {
+    Checkout checkout = checkout();
     TestUser alice = data.user();
-    data.fund(alice, 10_000);
-    walletMvc.perform(post("/api/payments/{id}/confirm", paymentId).cookie(data.accessCookie(alice)).with(csrf()))
-        .andExpect(status().isOk());
+    Cookie sso = signedInCustomer(alice, 10_000);
+    String back = answer(openConsent(checkout, sso), "approve", sso);
 
-    backdateOrder(paymentId, 21); // customer lingered before the redirect; the sweep runs first
+    backdateOrder(checkout.orderRef(), 21); // customer lingered before the redirect; the sweep runs first
     shopMvc.perform(get("/")).andExpect(status().isOk());
-    assertThat(orderStatus(paymentId)).isEqualTo("EXPIRED");
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("EXPIRED");
 
-    shopMvc.perform(get("/return").param("paymentId", paymentId.toString()))
-        .andExpect(model().attribute("state", "PAID"));
-    assertThat(orderStatus(paymentId)).isEqualTo("PAID");
-    shopMvc.perform(get("/")).andExpect(content().string(Matchers.containsString(orderRef(paymentId))));
+    shopMvc.perform(get(URI.create(back))).andExpect(model().attribute("state", "PAID"));
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PAID");
   }
 
   @Test
-  void returnPageDoesNotTrustUnknownPaymentIds() throws Exception {
-    shopMvc.perform(get("/return").param("paymentId", UUID.randomUUID().toString()))
+  void returnPageDoesNotTrustUnknownStates() throws Exception {
+    shopMvc.perform(get("/return").param("code", "made-up").param("state", "not-ours"))
         .andExpect(status().isOk())
-        .andExpect(content().string(Matchers.containsString("Payment not completed")));
-    shopMvc.perform(get("/return").param("paymentId", "not-a-uuid"))
         .andExpect(content().string(Matchers.containsString("Payment not completed")));
     shopMvc.perform(get("/return")).andExpect(content().string(Matchers.containsString("Payment not completed")));
   }
