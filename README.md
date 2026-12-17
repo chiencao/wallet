@@ -11,6 +11,10 @@ agents wrote the code, I scoped, directed, reviewed and decided.
 - **Demo accounts:** `alice@demo.local`, `bob@demo.local`, `seller@demo.local`,
   `admin@demo.local`, password `DemoPass-2026!`. Public demo data. You can also sign up.
 
+| Balance and history (every line shows the balance after it) | Money sent to another user |
+|---|---|
+| ![Wallet dashboard: balance, virtual account, recent activity with running balances](docs/screenshots/balance_history.png) | ![Transfer receipt: amount, masked recipient, new balance, transaction id](docs/screenshots/transfer_success.png) |
+
 ## Run it (one command)
 
 ```bash
