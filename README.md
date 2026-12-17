@@ -38,7 +38,9 @@ the repo).
 
 ## Try this (5 minutes)
 
-1. **Pay at the shop**: open the shop (:8070) → *Pay with Wallet* → sign in as Alice → *Pay* → back on the shop: "Order paid ✓".
+1. **Pay at the shop**: open the shop (:8070) → *Pay with Wallet* → the wallet's sign-in page: sign in as Alice →
+   the wallet's consent page ("Gadget Hub asks to charge your wallet") → *Approve $98.00* → back on the shop:
+   "Order paid ✓". *Cancel* instead takes no money.
 2. **Seller income**: sign in as `seller@demo.local` → the payment is in Activity.
 3. **Top up**: Wallet dashboard → *Top up at bank* opens the bank's own site (virtual account pre-filled) → amount →
    *Top up*: the bank's server sends a signed webhook to the wallet's server (not through your browser) and the
@@ -114,15 +116,23 @@ secrets. They live in one repo (three Maven modules) only because this is a demo
 
 ## Authentication
 
-**Choice: email + password.** Everyone can use it on any device, it needs no email provider (sign-up must work for
-reviewers immediately), and it lets me show careful credential handling. Passkeys are the next step (see below).
+Two separate choices: **how the user proves who they are** (the credential) and **how a signed-in identity reaches an
+app** (the protocol).
 
-**Sign-in is OAuth 2 authorization code + PKCE.** The wallet is its own authorization server, and the React app's
-backend is the OAuth client (the "backend for frontend" pattern the IETF recommends for browser apps): `/auth/login`
-makes the PKCE verifier and `state`, the user signs in on the wallet's sign-in page, and `/auth/callback` redeems the
-code and sets HttpOnly cookies, so JavaScript never holds a verifier or a token. A sign-in session at the authorization
-server (`wallet_sso`) lets a signed-in user skip the password on the next request, for example "Pay with Wallet" from
-the shop. Details and the reasons for not using a library: docs/design.md §3.
+**Credential: email + password.** Everyone can use it on any device, it needs no email provider (sign-up must work for
+reviewers immediately), and it lets me show careful credential handling. Passkeys are the next step (see below); with
+the protocol below they would change only the wallet's sign-in page.
+
+**Protocol: OAuth 2 authorization code + PKCE.** The wallet is its own authorization server, with two clients:
+
+- **The wallet's own web app.** Its backend is the OAuth client (the "backend for frontend" pattern the IETF recommends
+  for browser apps): `/auth/login` makes the PKCE verifier and `state`, the user signs in on the wallet's sign-in page,
+  and `/auth/callback` redeems the code and sets HttpOnly cookies, so JavaScript never holds a verifier or a token.
+- **The shop ("Pay with Wallet").** The customer types the password only at the wallet, never at the shop, and approves
+  each payment on the wallet's consent page (see "Shop → Wallet" below).
+
+A sign-in session at the authorization server (`wallet_sso`) lets a signed-in user skip the password on the next
+request, for example a checkout from the shop. Details, and why I did not use a library: docs/design.md §3.
 
 | What | How | Why |
 |---|---|---|
@@ -138,8 +148,26 @@ the shop. Details and the reasons for not using a library: docs/design.md §3.
 
 **Trade-offs.** Checking the `jti` denylist on every request gives up part of "stateless JWT" for instant
 revocation. Sign-up returns 409 for a taken email and lockout returns 423, so emails can be enumerated (rate-limited;
-fixing it needs email verification). Anyone can lock an account for 15 minutes. Logout ends the current session; other
+fixing it needs email verification). Anyone who knows an email can lock that account for 15 minutes, from many IPs if
+needed (a hard lock instead of a slow-down: simpler, and it stops guessing). Logout ends the current session; other
 sessions' access tokens live up to 15 minutes. The demo password is public by design.
+
+**OAuth trade-offs.**
+- **Hand-written authorization server.** I did not use Spring Authorization Server: one grant, two clients, and the
+  session tokens, revocation and audit already existed. That means about 1,200 lines of security code I own. Every
+  protocol check has a test, and an independent review agent went through it (see "How I ran the agents"). In a real
+  company I would use a maintained product (Keycloak, Spring Authorization Server, a managed IdP).
+- **The sign-in session cookie is `SameSite=Lax`, not `Strict`,** because it must arrive on the redirect from the shop.
+  It is read only by the `/oauth2/**` endpoints, whose POSTs are CSRF-checked. It lasts 12 hours; logout ends it.
+  A **payment** needs a password typed in the last 15 minutes (step-up), so an old session on a shared computer cannot
+  approve one.
+- **The shop redeems a code only in the browser that started the checkout** (its state in an HttpOnly cookie), and a
+  lost token does not lose an approved payment: the shop can then charge it with its client credentials, but only
+  once the customer has approved it.
+- **The consent page has no "not you? switch account".** A user on a shared computer has to sign out of the wallet
+  first.
+- **The sign-in rate limit is per IP and in memory** (per instance): with two instances an attacker gets twice the
+  attempts. The account lockout is in the database, so it holds across instances.
 
 **With more time:** passkeys (WebAuthn) as the primary sign-in, TOTP/WebAuthn MFA for admins, email verification and
 reset, a shared rate-limit store (Redis/Postgres) across instances, session list with "sign out everywhere".
@@ -187,9 +215,17 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
    (e.g. response shapes to the frontend agent) and merged their branches: no merge conflicts.
 3. **Phase 2:** an end-to-end agent (Playwright) and an **independent review agent** (read-only, given the code and
    the grading criteria, not my conclusions), plus lead fixes.
+4. **Phase 3, honest note:** the two late changes I asked for after trying the app (splitting into three systems, and
+   OAuth with PKCE, including the hand-written authorization server) were built by **one lead session**, step by step,
+   not by parallel agents: they cut across every module, so splitting them would have meant constant conflicts. To
+   keep a second pair of eyes on the security-critical part, a fresh **independent review agent** (read-only, given
+   the code and the RFCs, not my conclusions) reviewed the OAuth server and both clients. It found no high-severity
+   hole and 9 smaller issues, the main one a reliability gap (an approved payment could become impossible to charge
+   if the shop lost its token). All were fixed with tests, or written down as trade-offs; see
+   `agent-log/*-oauth-review-fixes.md`.
 
-**Evals that gate the agents' code:** 304 backend tests (Testcontainers Postgres: 248 wallet, including concurrency and
-idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 10 shop; 26 system
+**Evals that gate the agents' code:** 314 backend tests (Testcontainers Postgres: 254 wallet, including concurrency and
+idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 12 shop; 28 system
 tests that boot the three apps together, including one proving no system can open another's database), 33 frontend unit tests,
 21 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
 `scripts/ha-demo.sh`, and CI running all of them.

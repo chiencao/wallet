@@ -279,6 +279,13 @@ public class AuthService {
     refreshTokens.deleteExpired(now);
     jdbc.sql("DELETE FROM wallet.revoked_tokens WHERE expires_at < :now").param("now", Timestamp.from(now)).update();
     jdbc.sql("DELETE FROM wallet.sso_sessions WHERE expires_at < :now").param("now", Timestamp.from(now)).update();
+    // Authorization requests and merchant tokens: kept a day after they expire (investigation), then deleted.
+    Timestamp dayAgo = Timestamp.from(now.minus(Duration.ofDays(1)));
+    jdbc.sql("DELETE FROM wallet.oauth_access_tokens WHERE expires_at < :t").param("t", dayAgo).update();
+    jdbc.sql("""
+            DELETE FROM wallet.oauth_requests r WHERE r.expires_at < :t
+            AND NOT EXISTS (SELECT 1 FROM wallet.oauth_access_tokens a WHERE a.request_id = r.id)""")
+        .param("t", dayAgo).update();
   }
 
   private static ActorType actorType(User user) {

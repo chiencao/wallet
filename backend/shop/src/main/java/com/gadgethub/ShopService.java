@@ -6,6 +6,7 @@ import com.gadgethub.ShopStore.Order;
 import com.gadgethub.ShopStore.Checkout;
 import com.gadgethub.WalletMerchantClient.Payment;
 import com.gadgethub.WalletMerchantClient.PaymentRequest;
+import com.gadgethub.WalletMerchantClient.Pushed;
 import com.gadgethub.WalletMerchantClient.Token;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -77,12 +78,15 @@ public class ShopService {
     return store.recentPaid(5);
   }
 
+  /** A started checkout: the wallet URL the browser goes to, and the state the browser keeps in a cookie. */
+  public record Started(String walletUrl, String state) {}
+
   /**
-   * Creates a PENDING order, pushes its payment to the wallet and returns the wallet URL the browser goes to.
+   * Creates a PENDING order, pushes its payment to the wallet and returns where the browser goes.
    *
    * @throws WalletMerchantClient.WalletUnavailableException when the wallet call fails (order stays PENDING)
    */
-  public String checkout() {
+  public Started checkout() {
     long total = total(store.cart());
     UUID orderId = UUID.randomUUID();
     String orderRef = newOrderRef();
@@ -90,17 +94,24 @@ public class ShopService {
     String verifier = randomToken(); // 43 characters: RFC 7636 code_verifier
     store.createOrder(orderId, orderRef, total, state, verifier);
     // The order id doubles as the Idempotency-Key: retrying this order's call cannot create a second payment.
-    String requestUri = wallet.pushAuthorization(orderId,
+    Pushed pushed = wallet.pushAuthorization(orderId,
         new PaymentRequest(state, codeChallenge(verifier), total, orderRef));
-    return props.walletPublicUrl() + "/oauth2/authorize?client_id=" + enc(props.clientId())
-        + "&request_uri=" + enc(requestUri);
+    store.setWalletPaymentId(orderId, pushed.payment_id()); // known from the start: recovery needs it
+    return new Started(props.walletPublicUrl() + "/oauth2/authorize?client_id=" + enc(props.clientId())
+        + "&request_uri=" + enc(pushed.request_uri()), state);
   }
 
-  /** The wallet sent the customer back with {@code code} (approved) or {@code error} (declined), and our state. */
-  public ReturnResult handleReturn(String code, String state, String error) {
-    Optional<Checkout> found = state == null ? Optional.empty() : store.checkoutByState(state);
-    if (found.isEmpty()) {
-      return new ReturnResult(ReturnState.NOT_COMPLETED, null); // not one of our checkouts: do not call the wallet
+  /**
+   * The wallet sent the customer back with {@code code} (approved) or {@code error} (declined), our {@code state} and
+   * its {@code iss}. {@code browserState}: the state this browser kept in its cookie at checkout. A return to another
+   * browser than the one that checked out is not redeemed (someone sent a victim the link to the attacker's own
+   * checkout), and an answer from another issuer is ignored (RFC 9207).
+   */
+  public ReturnResult handleReturn(String code, String state, String error, String iss, String browserState) {
+    Optional<Checkout> found = state == null || !state.equals(browserState)
+        ? Optional.empty() : store.checkoutByState(state);
+    if (found.isEmpty() || !props.walletPublicUrl().equals(iss)) {
+      return new ReturnResult(ReturnState.NOT_COMPLETED, null); // not our checkout here: do not call the wallet
     }
     Order order = found.get().order();
     if ("PAID".equals(order.status())) {
@@ -111,26 +122,32 @@ public class ShopService {
     }
     try {
       Token token = wallet.redeemCode(code, found.get().codeVerifier());
-      store.setWalletPaymentId(order.id(), token.paymentId());
+      if (order.walletPaymentId() != null && !order.walletPaymentId().equals(token.paymentId())) {
+        return new ReturnResult(ReturnState.NOT_COMPLETED, order); // a token for another payment: never charge it
+      }
       return settle(order, wallet.charge(token.access_token()));
     } catch (WalletMerchantClient.WalletRejectedException e) {
       if ("insufficient-funds".equals(e.code())) {
         return new ReturnResult(ReturnState.NO_FUNDS, order);
       }
-      // E.g. the page was reloaded and the code is spent: ask the wallet for the payment itself.
-      return recheck(store.byId(order.id()).orElseThrow());
+      // The token step failed (page reloaded, two returns at once, a lost token response): the customer's approval
+      // still stands, so charge it with the client credentials.
+      return recover(order);
     } catch (WalletMerchantClient.WalletUnavailableException e) {
       return new ReturnResult(ReturnState.UNVERIFIED, order);
     }
   }
 
-  private ReturnResult recheck(Order order) {
+  private ReturnResult recover(Order order) {
     if (order.walletPaymentId() == null) {
       return new ReturnResult(ReturnState.NOT_COMPLETED, order);
     }
     try {
-      return settle(order, wallet.getPayment(order.walletPaymentId()));
-    } catch (RuntimeException e) {
+      return settle(order, wallet.chargeApproved(order.walletPaymentId()));
+    } catch (WalletMerchantClient.WalletRejectedException e) {
+      return new ReturnResult("insufficient-funds".equals(e.code()) ? ReturnState.NO_FUNDS : ReturnState.NOT_COMPLETED,
+          order);
+    } catch (WalletMerchantClient.WalletUnavailableException e) {
       return new ReturnResult(ReturnState.UNVERIFIED, order);
     }
   }

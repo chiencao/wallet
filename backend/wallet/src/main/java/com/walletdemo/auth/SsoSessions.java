@@ -26,6 +26,8 @@ public class SsoSessions {
 
   public static final String COOKIE = "wallet_sso";
   public static final Duration TTL = Duration.ofHours(12);
+  /** A payment needs a sign-in at most this old: an older session types the password again before approving. */
+  public static final Duration PAYMENT_REAUTH = Duration.ofMinutes(15);
 
   private final JdbcClient jdbc;
   private final Clock clock;
@@ -58,6 +60,21 @@ public class SsoSessions {
             SELECT user_id FROM wallet.sso_sessions
             WHERE token_hash = :h AND revoked_at IS NULL AND expires_at > :now""")
         .param("h", Hashing.sha256Hex(raw)).param("now", Timestamp.from(clock.instant()))
+        .query(UUID.class).optional();
+  }
+
+  /** Like {@link #currentUser(HttpServletRequest)}, but only when the password was typed within {@code maxAge}. */
+  public Optional<UUID> currentUser(HttpServletRequest request, Duration maxAge) {
+    String raw = cookieValue(request);
+    if (raw == null) {
+      return Optional.empty();
+    }
+    Instant now = clock.instant();
+    return jdbc.sql("""
+            SELECT user_id FROM wallet.sso_sessions
+            WHERE token_hash = :h AND revoked_at IS NULL AND expires_at > :now AND created_at > :since""")
+        .param("h", Hashing.sha256Hex(raw)).param("now", Timestamp.from(now))
+        .param("since", Timestamp.from(now.minus(maxAge)))
         .query(UUID.class).optional();
   }
 

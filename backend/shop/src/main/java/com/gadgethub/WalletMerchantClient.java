@@ -47,7 +47,8 @@ public class WalletMerchantClient {
 
   public record PaymentRequest(String state, String codeChallenge, long amountMinor, String orderRef) {}
 
-  record Pushed(String request_uri, long expires_in) {}
+  /** {@code payment_id}: the wallet payment this request creates (kept with the order for recovery). */
+  public record Pushed(String request_uri, long expires_in, UUID payment_id) {}
 
   /** {@code authorization_details[0].payment_id}: the wallet payment the token is for. */
   public record Token(String access_token, String token_type, long expires_in, String scope,
@@ -80,9 +81,9 @@ public class WalletMerchantClient {
   /**
    * Pushed authorization request (RFC 9126): the amount travels server to server, so the customer's browser cannot
    * change it. {@code idempotencyKey}: the order id, so a retried call cannot create a second payment.
-   * Returns the {@code request_uri} for the browser.
+   * Returns the {@code request_uri} for the browser and the wallet payment id.
    */
-  public String pushAuthorization(UUID idempotencyKey, PaymentRequest request) {
+  public Pushed pushAuthorization(UUID idempotencyKey, PaymentRequest request) {
     var form = new LinkedMultiValueMap<String, String>();
     form.add("response_type", "code");
     form.add("client_id", props.clientId());
@@ -99,7 +100,7 @@ public class WalletMerchantClient {
         .contentType(MediaType.APPLICATION_FORM_URLENCODED)
         .body(form)
         .retrieve()
-        .body(Pushed.class)).request_uri();
+        .body(Pushed.class));
   }
 
   /** Code + PKCE verifier → access token for the one payment the customer approved. */
@@ -125,9 +126,14 @@ public class WalletMerchantClient {
         .body(Payment.class));
   }
 
-  /** Status of a payment, with the client credentials (used when the token step cannot be repeated). */
-  public Payment getPayment(UUID paymentId) {
-    return call("read the payment", () -> http.get().uri("/api/merchant/v1/payment-intents/{id}", paymentId)
+  /**
+   * Recovery with the client credentials: charges a payment the customer already approved when the token step
+   * failed (token response lost, or token revoked because the code was presented twice). Idempotent at the wallet;
+   * {@code payment-not-approved} when the customer did not approve.
+   */
+  public Payment chargeApproved(UUID paymentId) {
+    return call("charge the approved payment", () -> http.post()
+        .uri("/api/merchant/v1/payment-intents/{id}/charge", paymentId)
         .headers(this::clientCredentials)
         .retrieve()
         .body(Payment.class));

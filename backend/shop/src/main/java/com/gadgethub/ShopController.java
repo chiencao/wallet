@@ -4,7 +4,12 @@ package com.gadgethub;
 import com.gadgethub.support.Money;
 import com.gadgethub.ShopService.ReturnResult;
 import com.gadgethub.ShopStore.Order;
+import jakarta.servlet.http.HttpServletResponse;
+import java.time.Duration;
 import java.util.List;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Controller;
@@ -24,12 +29,17 @@ public class ShopController {
 
   public record OrderView(String orderRef, String total, String status, String createdAt, String paidAt) {}
 
+  /** HttpOnly cookie with the checkout's OAuth state, sent only to /return. */
+  public static final String CHECKOUT_COOKIE = "gadgethub_checkout";
+
   private final ShopService shop;
   private final String walletUrl;
+  private final boolean secureCookies;
 
   public ShopController(ShopService shop, ShopProperties props) {
     this.shop = shop;
     this.walletUrl = props.walletPublicUrl();
+    this.secureCookies = props.baseUrl().startsWith("https://");
   }
 
   @GetMapping("/")
@@ -38,20 +48,26 @@ public class ShopController {
   }
 
   @PostMapping("/checkout")
-  public String checkout(Model model) {
+  public String checkout(Model model, HttpServletResponse response) {
     try {
-      return "redirect:" + shop.checkout();
+      var started = shop.checkout();
+      // The browser that checked out keeps the state: only that browser's return is redeemed (RFC 9700 §4.7).
+      response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(CHECKOUT_COOKIE, started.state())
+          .httpOnly(true).secure(secureCookies).sameSite("Lax").path("/return").maxAge(Duration.ofMinutes(30))
+          .build().toString());
+      return "redirect:" + started.walletUrl();
     } catch (WalletMerchantClient.WalletUnavailableException e) {
       log.warn("Checkout failed: wallet merchant API unavailable", e);
       return renderIndex(model, "We could not reach the wallet to start your payment. Please try again in a moment.");
     }
   }
 
-  /** The wallet's redirect back: {@code code} or {@code error}, plus our {@code state} (RFC 6749 §4.1.2). */
+  /** The wallet's redirect back: {@code code} or {@code error}, our {@code state} and its {@code iss}. */
   @GetMapping("/return")
   public String returned(@RequestParam(required = false) String code, @RequestParam(required = false) String state,
-      @RequestParam(required = false) String error, Model model) {
-    ReturnResult result = shop.handleReturn(code, state, error);
+      @RequestParam(required = false) String error, @RequestParam(required = false) String iss,
+      @CookieValue(name = CHECKOUT_COOKIE, required = false) String browserState, Model model) {
+    ReturnResult result = shop.handleReturn(code, state, error, iss, browserState);
     model.addAttribute("state", result.state().name());
     model.addAttribute("walletUrl", walletUrl);
     if (result.order() != null) {

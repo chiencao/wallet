@@ -46,15 +46,19 @@ class ShopCheckoutTest extends SystemTest {
   }
 
   /** One checkout as the browser sees it: the wallet URL the shop sent it to, and the order behind it. */
-  record Checkout(String authorizeUrl, String orderRef, String state) {}
+  record Checkout(String authorizeUrl, String orderRef, String state, Cookie browser) {}
 
   Checkout checkout() throws Exception {
-    String location = shopMvc.perform(post("/checkout").with(csrf()))
+    var response = shopMvc.perform(post("/checkout").with(csrf()))
         .andExpect(status().is3xxRedirection())
-        .andReturn().getResponse().getRedirectedUrl();
+        .andReturn().getResponse();
+    String location = response.getRedirectedUrl();
+    Cookie browser = response.getCookie(ShopController.CHECKOUT_COOKIE); // the checkout's state, in this browser
+    assertThat(browser).isNotNull();
+    assertThat(browser.isHttpOnly()).isTrue();
     var order = shopDb.sql("SELECT order_ref, oauth_state FROM shop.orders ORDER BY created_at DESC LIMIT 1")
         .query((rs, n) -> new String[] {rs.getString(1), rs.getString(2)}).single();
-    return new Checkout(location, order[0], order[1]);
+    return new Checkout(location, order[0], order[1], browser);
   }
 
   /** A customer signed in at the wallet (sign-in session cookie), with {@code cents} in the wallet. */
@@ -129,13 +133,13 @@ class ShopCheckoutTest extends SystemTest {
     assertThat(data.balance(alice)).isEqualTo(10_000); // approving moves nothing; the shop's charge does
 
     // The shop's return page redeems the code (+ PKCE verifier) and charges, server to server.
-    shopMvc.perform(get(URI.create(back)))
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser()))
         .andExpect(model().attribute("state", "PAID"));
     assertThat(orderStatus(checkout.orderRef())).isEqualTo("PAID");
     assertThat(data.balance(alice)).isEqualTo(200);
 
     // Reloading the return page (the code is spent) still shows the paid order, without charging again.
-    shopMvc.perform(get(URI.create(back)))
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser()))
         .andExpect(status().isOk())
         .andExpect(content().string(Matchers.containsString("Order paid ✓")))
         .andExpect(content().string(Matchers.containsString("$98.00")));
@@ -162,7 +166,7 @@ class ShopCheckoutTest extends SystemTest {
     assertThat(data.balance(alice)).isEqualTo(10_000);
 
     // The real shop, with its verifier, completes the payment.
-    shopMvc.perform(get(URI.create(back))).andExpect(model().attribute("state", "PAID"));
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser())).andExpect(model().attribute("state", "PAID"));
   }
 
   @Test
@@ -173,7 +177,7 @@ class ShopCheckoutTest extends SystemTest {
     String back = answer(openConsent(checkout, sso), "deny", sso);
     assertThat(back).contains("error=access_denied");
 
-    shopMvc.perform(get(URI.create(back)))
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser()))
         .andExpect(status().isOk())
         .andExpect(content().string(Matchers.containsString("Payment cancelled")));
     assertThat(orderStatus(checkout.orderRef())).isEqualTo("PENDING");
@@ -212,8 +216,46 @@ class ShopCheckoutTest extends SystemTest {
     shopMvc.perform(get("/")).andExpect(status().isOk());
     assertThat(orderStatus(checkout.orderRef())).isEqualTo("EXPIRED");
 
-    shopMvc.perform(get(URI.create(back))).andExpect(model().attribute("state", "PAID"));
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser())).andExpect(model().attribute("state", "PAID"));
     assertThat(orderStatus(checkout.orderRef())).isEqualTo("PAID");
+  }
+
+  @Test
+  void anApprovalReturnedToAnotherBrowserIsNotRedeemed() throws Exception {
+    // An attacker starts a checkout and sends the victim the wallet link; the victim approves. The victim's browser
+    // has no checkout cookie, so the shop does not redeem the code: no money moves.
+    Checkout attackers = checkout();
+    TestUser victim = data.user();
+    Cookie sso = signedInCustomer(victim, 10_000);
+    String back = answer(openConsent(attackers, sso), "approve", sso);
+    shopMvc.perform(get(URI.create(back)))
+        .andExpect(model().attribute("state", "NOT_COMPLETED"));
+    assertThat(orderStatus(attackers.orderRef())).isEqualTo("PENDING");
+    assertThat(data.balance(victim)).isEqualTo(10_000);
+  }
+
+  @Test
+  void anApprovedPaymentSurvivesALostToken() throws Exception {
+    // Review finding: the code was redeemed but the shop never got the token (lost response, or a second return
+    // presented the code again and revoked it). Simulated by redeeming the code before the shop's return page does.
+    Checkout checkout = checkout();
+    TestUser alice = data.user();
+    Cookie sso = signedInCustomer(alice, 10_000);
+    String back = answer(openConsent(checkout, sso), "approve", sso);
+    String code = UriComponentsBuilder.fromUriString(back).build().getQueryParams().getFirst("code");
+    String verifier = shopDb.sql("SELECT code_verifier FROM shop.orders WHERE order_ref = :r")
+        .param("r", checkout.orderRef()).query(String.class).single();
+    walletMvc.perform(post("/oauth2/token").contentType("application/x-www-form-urlencoded")
+            .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
+                ("gadgethub:" + Systems.SHOP_CLIENT_SECRET).getBytes()))
+            .param("grant_type", "authorization_code").param("code", code).param("code_verifier", verifier)
+            .param("redirect_uri", shop.getBean(ShopProperties.class).redirectUri()))
+        .andExpect(status().isOk()); // this token is "lost"
+
+    shopMvc.perform(get(URI.create(back)).cookie(checkout.browser()))
+        .andExpect(model().attribute("state", "PAID")); // code spent → recovery charge with client credentials
+    assertThat(orderStatus(checkout.orderRef())).isEqualTo("PAID");
+    assertThat(data.balance(alice)).isEqualTo(200);
   }
 
   @Test

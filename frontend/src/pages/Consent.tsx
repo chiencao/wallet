@@ -99,7 +99,20 @@ export function Consent() {
             </p>
           </Alert>
         )}
-        {error != null && errSlug !== 'insufficient-funds' && <Alert>{errorMessage(error)}</Alert>}
+        {errSlug === 'reauthentication-required' && (
+          <Alert tone="warning" title="Sign in again to approve">
+            <p>A payment needs a recent sign-in.</p>
+            <p className="mt-1">
+              <a className="font-semibold underline" href={`/wallet/signin?req=${encodeURIComponent(requestId)}`}>
+                Sign in again
+              </a>{' '}
+              and you will come back to this payment.
+            </p>
+          </Alert>
+        )}
+        {error != null && errSlug !== 'insufficient-funds' && errSlug !== 'reauthentication-required' && (
+          <Alert>{errorMessage(error)}</Alert>
+        )}
       </div>
       <p className="mt-4 text-xs text-slate-500">
         Approving lets {r.clientName} charge exactly this amount, once. Nothing is charged until it does.

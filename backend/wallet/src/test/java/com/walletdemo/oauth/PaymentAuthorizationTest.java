@@ -152,8 +152,22 @@ class PaymentAuthorizationTest {
     var again = mvc.perform(par(key, state, challenge, AMOUNT, orderRef)).andExpect(status().isCreated())
         .andReturn().getResponse().getContentAsString();
     assertThat((String) JsonPath.read(again, "$.request_uri")).isEqualTo(JsonPath.read(first, "$.request_uri"));
-    // Same key, other amount: refused.
-    mvc.perform(par(key, state, challenge, AMOUNT + 1, orderRef)).andExpect(status().isUnprocessableContent());
+    assertThat((String) JsonPath.read(first, "$.payment_id")).isNotBlank();
+    // Same key, other amount, state or PKCE challenge: refused with an OAuth error, not a silently stale request.
+    mvc.perform(par(key, state, challenge, AMOUNT + 1, orderRef)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("invalid_request"));
+    mvc.perform(par(key, "other-state", challenge, AMOUNT, orderRef)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("invalid_request"));
+    mvc.perform(par(key, state, Pkce.challenge(Hashing.randomToken(32)), AMOUNT, orderRef))
+        .andExpect(status().isBadRequest());
+    // Bad payment details are OAuth errors too.
+    mvc.perform(par(UUID.randomUUID(), state, challenge, AMOUNT, orderRef, "authorization_details",
+        "[{\"type\":\"payment\",\"amount_minor\":100,\"currency\":\"EUR\",\"order_ref\":\"X\"}]"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("invalid_authorization_details"));
+    // A client_id in the body that is not the authenticated client.
+    mvc.perform(par(UUID.randomUUID(), state, challenge, AMOUNT, orderRef, "client_id", "someone-else"))
+        .andExpect(status().isUnauthorized());
 
     mvc.perform(par(UUID.randomUUID(), state, challenge, AMOUNT, orderRef, "redirect_uri",
         "https://evil.example/return")).andExpect(status().isBadRequest());
@@ -212,6 +226,109 @@ class PaymentAuthorizationTest {
     mvc.perform(post("/oauth2/requests/" + checkout.requestId() + "/approve").with(csrf()).cookie(sellerSso))
         .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.type").value("/problems/cannot-pay-own-merchant"));
+  }
+
+  @Test
+  void aLostTokenDoesNotLoseTheApprovedPayment() throws Exception {
+    // Review finding: the shop presented the code twice (two returns at once), so its token was revoked; or the
+    // token response never arrived. The customer approved, so the shop recovers with its client credentials.
+    Checkout checkout = push(AMOUNT, "GH-LOST-" + suffix());
+    String code = approve(checkout);
+    String first = token(code, checkout.verifier()).andReturn().getResponse().getContentAsString();
+    String accessToken = JsonPath.read(first, "$.access_token");
+    String paymentId = JsonPath.read(first, "$.authorization_details[0].payment_id");
+    token(code, checkout.verifier()).andExpect(status().isBadRequest()); // replay revokes accessToken
+    charge(accessToken).andExpect(status().isUnauthorized());
+
+    mvc.perform(post("/api/merchant/v1/payment-intents/" + paymentId + "/charge")
+            .header("Authorization", shopBasicAuth()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUCCEEDED"));
+    mvc.perform(post("/api/merchant/v1/payment-intents/" + paymentId + "/charge")
+            .header("Authorization", shopBasicAuth()))
+        .andExpect(status().isOk()); // repeat: same payment, charged once
+    assertThat(data.balance(customer)).isEqualTo(10_000 - AMOUNT);
+  }
+
+  @Test
+  void theRecoveryChargeNeedsTheCustomersApprovalAndTheRightMerchant() throws Exception {
+    Checkout open = push(AMOUNT, "GH-OPEN-" + suffix());
+    String paymentId = paymentIdOf(open);
+    mvc.perform(post("/api/merchant/v1/payment-intents/" + paymentId + "/charge")
+            .header("Authorization", shopBasicAuth()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.type").value("/problems/payment-not-approved"));
+    approve(open);
+    // Another merchant cannot charge (or even see) Gadget Hub's approved payment.
+    mvc.perform(post("/api/merchant/v1/payment-intents/" + paymentId + "/charge")
+            .header("Authorization", otherMerchantBasicAuth()))
+        .andExpect(status().isNotFound());
+    assertThat(data.balance(customer)).isEqualTo(10_000);
+  }
+
+  @Test
+  void codesAndRequestsAreBoundToTheirClient() throws Exception {
+    String other = otherMerchantBasicAuth(); // registers the second merchant
+    Checkout checkout = push(AMOUNT, "GH-BIND-" + suffix());
+    // Another merchant's browser link with Gadget Hub's request_uri.
+    mvc.perform(get("/oauth2/authorize").param("client_id", OTHER_CLIENT)
+            .param("request_uri", AuthorizationService.REQUEST_URI_PREFIX + checkout.requestId()).cookie(sso))
+        .andExpect(status().isBadRequest());
+    String code = approve(checkout);
+    // Gadget Hub's code (and verifier) redeemed by another merchant.
+    mvc.perform(post("/oauth2/token").contentType(MediaType.APPLICATION_FORM_URLENCODED)
+            .header("Authorization", other).param("grant_type", "authorization_code")
+            .param("code", code).param("code_verifier", checkout.verifier()).param("redirect_uri", redirectUri))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("invalid_grant"));
+    // It did not burn the code for the rightful client.
+    token(code, checkout.verifier()).andExpect(status().isOk());
+  }
+
+  @Test
+  void approvingAPaymentNeedsARecentSignIn() throws Exception {
+    Checkout checkout = push(AMOUNT, "GH-STEPUP-" + suffix());
+    jdbc.sql("UPDATE wallet.sso_sessions SET created_at = now() - interval '16 minutes' WHERE token_hash = :h")
+        .param("h", Hashing.sha256Hex(sso.getValue())).update();
+    // Still signed in (the session lives 12 h), but the password is older than 15 minutes.
+    var authorize = mvc.perform(get("/oauth2/authorize").param("client_id", "gadgethub")
+        .param("request_uri", AuthorizationService.REQUEST_URI_PREFIX + checkout.requestId()).cookie(sso))
+        .andReturn().getResponse();
+    assertThat(authorize.getRedirectedUrl()).isEqualTo("/wallet/signin?req=" + checkout.requestId());
+    mvc.perform(post("/oauth2/requests/" + checkout.requestId() + "/approve").with(csrf()).cookie(sso))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.type").value("/problems/reauthentication-required"));
+  }
+
+  @Test
+  void anExpiredTokenCannotCharge() throws Exception {
+    Checkout checkout = push(AMOUNT, "GH-TOKEXP-" + suffix());
+    String accessToken = JsonPath.read(token(approve(checkout), checkout.verifier()).andReturn().getResponse()
+        .getContentAsString(), "$.access_token");
+    jdbc.sql("UPDATE wallet.oauth_access_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = :h")
+        .param("h", Hashing.sha256Hex(accessToken)).update();
+    charge(accessToken).andExpect(status().isUnauthorized());
+    assertThat(data.balance(customer)).isEqualTo(10_000);
+  }
+
+  // ------------------------------------------------------------------ a second merchant (client binding)
+
+  private static final String OTHER_CLIENT = "other-shop";
+  private static final String OTHER_SECRET = "sk_other_" + UUID.randomUUID();
+
+  private String otherMerchantBasicAuth() {
+    jdbc.sql("""
+            INSERT INTO wallet.merchants (id, name, seller_user_id, client_secret_hash, allowed_return_url_prefix,
+              client_id, redirect_uri)
+            VALUES (gen_random_uuid(), 'Other Shop', :seller, :hash, 'http://other.test/', :client,
+              'http://other.test/return')
+            ON CONFLICT (client_id) DO NOTHING""")
+        .param("seller", data.user().id()).param("hash", Hashing.sha256Hex(OTHER_SECRET)).param("client", OTHER_CLIENT)
+        .update();
+    return "Basic " + java.util.Base64.getEncoder().encodeToString((OTHER_CLIENT + ":" + OTHER_SECRET).getBytes());
+  }
+
+  private String paymentIdOf(Checkout checkout) {
+    return jdbc.sql("SELECT payment_intent_id FROM wallet.oauth_requests WHERE id = :id::uuid")
+        .param("id", checkout.requestId()).query(UUID.class).single().toString();
   }
 
   // ------------------------------------------------------------------ the shop's calls

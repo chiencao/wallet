@@ -111,6 +111,28 @@ class WebSignInFlowTest {
   }
 
   @Test
+  void callbackChecksTheIssuerAndDoesNotTrustATamperedCookieTarget() throws Exception {
+    // A callback whose iss is not this wallet (RFC 9207 mix-up defence) is refused.
+    var flow = startSignIn(mvc);
+    String redirectUrl = JsonPath.read(signIn(flow.requestId(), "alice@demo.local").getContentAsString(),
+        "$.redirectUrl");
+    String otherIssuer = redirectUrl.replaceAll("iss=[^&]*", "iss=https%3A%2F%2Fevil.example");
+    var mixUp = mvc.perform(get(URI.create(otherIssuer)).cookie(flow.tx())).andReturn().getResponse();
+    assertThat(mixUp.getRedirectedUrl()).isEqualTo("/wallet/signin?error=login_failed");
+    assertThat(setCookieHeader(mixUp, AuthCookies.ACCESS)).isNull();
+
+    // A cookie someone planted with an outside target: the sign-in works, the redirect stays in the app.
+    var flow2 = startSignIn(mvc);
+    String[] parts = flow2.tx().getValue().split("\\.");
+    String evil = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("https://evil.example/".getBytes());
+    Cookie planted = new Cookie("wallet_login", parts[0] + "." + parts[1] + "." + evil);
+    String redirect2 = JsonPath.read(signIn(flow2.requestId(), "alice@demo.local").getContentAsString(),
+        "$.redirectUrl");
+    var callback = mvc.perform(get(URI.create(redirect2)).cookie(planted)).andReturn().getResponse();
+    assertThat(callback.getRedirectedUrl()).isEqualTo("/wallet/");
+  }
+
+  @Test
   void returnToIsLimitedToTheWalletsOwnPages() throws Exception {
     for (String target : new String[] {"https://evil.example/", "//evil.example/wallet/", "/admin"}) {
       var start = mvc.perform(get("/auth/login").param("returnTo", target)).andReturn().getResponse();

@@ -109,7 +109,12 @@ public class SignInController {
 
   @PostMapping("/oauth2/requests/{id}/approve")
   Next approve(@PathVariable UUID id, HttpServletRequest request) {
-    return new Next(authorization.approvePayment(id, signedInUser(request), RequestInfo.of(request)));
+    signedInUser(request);
+    // Approving a payment needs a recent password, not just a live session (the page may have sat open).
+    UUID userId = ssoSessions.currentUser(request, SsoSessions.PAYMENT_REAUTH).orElseThrow(() -> new ApiException(
+        HttpStatus.UNAUTHORIZED, "reauthentication-required", "Sign in again",
+        "For your security, sign in again to approve this payment."));
+    return new Next(authorization.approvePayment(id, userId, RequestInfo.of(request)));
   }
 
   @PostMapping("/oauth2/requests/{id}/deny")

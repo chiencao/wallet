@@ -96,12 +96,30 @@ Metadata: `/.well-known/oauth-authorization-server` (RFC 8414).
 **Sign-in session at the authorization server:** cookie `wallet_sso` (256-bit, SHA-256 in `sso_sessions`, 12 h,
 HttpOnly, SameSite=Lax so it arrives on the top-level redirect from a shop). With it, `/oauth2/authorize` skips the
 password: `wallet-web` gets its code at once, a merchant request goes to the consent page. Logout revokes it too.
+**A payment needs a recent sign-in:** if the password was typed more than 15 minutes ago (`SsoSessions.PAYMENT_REAUTH`,
+the idea of OIDC `max_age`), a merchant request goes to the sign-in page first, and *Approve* answers 401
+`reauthentication-required` (the consent page then offers "Sign in again").
 The sign-in, sign-up and consent pages are routes of the React app (`/wallet/signin?req=`, `/wallet/signup?req=`,
 `/wallet/consent?req=`) calling `/oauth2/login`, `/oauth2/signup`, `/oauth2/requests/{id}[/approve|/deny]` (JSON,
 CSRF-checked); each call continues one authorization request and answers `{redirectUrl}`.
 
 **Consent and money:** approving checks the payment can go through (not expired, not the seller's own shop, balance
 covers it; else 422 with a top-up link) and issues the code; **no money moves until the shop charges** with its token.
+
+**Reliability and client-side checks** (from the independent review, agent-log `*-oauth-review-fixes.md`):
+- PAR answers `payment_id`; the shop stores it with the order at checkout. Burning a code and storing its token commit
+  in one transaction. If the shop still loses its token (a timed-out token response, or its own second return
+  presented the code again and revoked it), the customer's approval stands: `POST /api/merchant/v1/payment-intents/{id}/charge`
+  with the client credentials charges an **APPROVED** payment of that merchant (409 `payment-not-approved` otherwise,
+  404 for another merchant's payment). Charges are idempotent, so two returns at once still charge once.
+- A PAR replay must repeat the same amount, order, `state` and `code_challenge` (else 400 `invalid_request`); PAR
+  validation errors are OAuth errors (`invalid_request` / `invalid_authorization_details`); a body `client_id` that is
+  not the authenticated client is refused.
+- Both clients check `iss` (RFC 9207). The web callback checks `returnTo` again (its cookie is not signed). The shop
+  keeps each checkout's `state` in an HttpOnly cookie (`gadgethub_checkout`, Path `/return`) and redeems a code only
+  in the browser that checked out (RFC 9700 §4.7): a victim sent the link to someone else's checkout pays nothing.
+- `/oauth2/authorize` is rate-limited per IP (120/min, each call writes a row); expired requests and merchant tokens
+  are deleted a day after they expire.
 
 Why not a library (Spring Authorization Server): the flows needed are narrow (one grant, two clients), the session
 tokens, revocation and audit already exist, and `authorization_details` would need custom code anyway. The protocol
@@ -129,7 +147,7 @@ checks are small and each has a test (`WebSignInFlowTest`, `PaymentAuthorization
 | signed in at the authorization server | `wallet_sso` cookie | `/oauth2/requests/{id}` + `/approve`, `/deny` (consent) |
 | USER | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/wallet`, `/api/transfers`, `/api/recipients`, `/api/transactions/**` (own only) |
 | ADMIN | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/admin/**`. **No money-moving endpoints** (separation of duties) except the audited "post missing deposit" |
-| Merchant (shop backend) | client id + secret (HTTP Basic; SHA-256 of the secret in DB) | `/oauth2/par`, `/oauth2/token`, `GET /api/merchant/v1/payment-intents/{id}` |
+| Merchant (shop backend) | client id + secret (HTTP Basic; SHA-256 of the secret in DB) | `/oauth2/par`, `/oauth2/token`, `GET /api/merchant/v1/payment-intents/{id}`, `POST …/{id}/charge` (approved payments only) |
 | Merchant with a customer's approval | `Authorization: Bearer wat_…` (scope `payment`, one payment) | `POST /api/merchant/v1/charges` |
 | Bank | HMAC signature | `POST /api/webhooks/bank` |
 | Scheduler (GitHub Actions) | `Authorization: Bearer <cron token>` | `POST /internal/jobs/reconcile` |
@@ -268,13 +286,14 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 | GET /oauth2/requests/{id} | `wallet_sso` | `{clientName, signedInAs, payment:{merchantName, amountMinor, orderRef, status}, balanceMinor, vaNumber, expiresAt}`; 401 |
 | POST /oauth2/requests/{id}/approve | `wallet_sso` | 200 `{redirectUrl}` (shop `/return?code&state&iss`); 422 insufficient-funds / payment-expired / cannot-pay-own-merchant; 400 closed |
 | POST /oauth2/requests/{id}/deny | `wallet_sso` | 200 `{redirectUrl}` (`?error=access_denied&state&iss`) |
-| POST /oauth2/par | form, client auth, `Idempotency-Key`: `response_type=code, redirect_uri, scope=payment, state, code_challenge, code_challenge_method=S256, authorization_details=[{type:"payment", amount_minor, currency, order_ref}]` | 201 `{request_uri, expires_in}`; 400 `{error}`; 401 invalid_client |
+| POST /oauth2/par | form, client auth, `Idempotency-Key`: `response_type=code, redirect_uri, scope=payment, state, code_challenge, code_challenge_method=S256, authorization_details=[{type:"payment", amount_minor, currency, order_ref}]` | 201 `{request_uri, expires_in, payment_id}`; replay with the same parameters → same; 400 `{error}`; 401 invalid_client |
 | POST /oauth2/token | form, client auth: `grant_type=authorization_code, code, redirect_uri, code_verifier` | 200 `{access_token, token_type:"Bearer", expires_in:300, scope, authorization_details:[{payment_id, amount_minor, currency, order_ref}]}`, `no-store`; 400 invalid_grant |
 
 **Merchant API**
 | POST /api/merchant/v1/charges | `Bearer wat_…` | 200 `{id, status:"SUCCEEDED", amountMinor, currency, orderRef}`; repeat → same; 422 insufficient-funds / payment-expired |
 |---|---|---|
 | GET /api/merchant/v1/payment-intents/{id} | client id + secret (Basic) | `{id, status, amountMinor, currency, orderRef}` |
+| POST /api/merchant/v1/payment-intents/{id}/charge | client id + secret (Basic) | recovery when the token was lost: 200 like `/charges` for a payment the customer approved; 409 payment-not-approved; 404 not this merchant's |
 
 **Bank → wallet webhook:** `POST /api/webhooks/bank`, body
 `{eventId, type:"deposit.completed", reference, vaNumber, amountMinor, currency, occurredAt}`.

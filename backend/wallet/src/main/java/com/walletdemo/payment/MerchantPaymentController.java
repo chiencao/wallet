@@ -1,6 +1,7 @@
 // nexxo-fp: 393cf8e0
 package com.walletdemo.payment;
 
+import com.walletdemo.oauth.AuthorizationService;
 import com.walletdemo.shared.security.MerchantPrincipal;
 import com.walletdemo.shared.security.PaymentGrant;
 import com.walletdemo.shared.web.RequestInfo;
@@ -31,9 +32,11 @@ class MerchantPaymentController {
   }
 
   private final PaymentService payments;
+  private final AuthorizationService authorization;
 
-  MerchantPaymentController(PaymentService payments) {
+  MerchantPaymentController(PaymentService payments, AuthorizationService authorization) {
     this.payments = payments;
+    this.authorization = authorization;
   }
 
   /**
@@ -44,6 +47,17 @@ class MerchantPaymentController {
   PaymentStatus charge(@AuthenticationPrincipal PaymentGrant grant, HttpServletRequest request) {
     PaymentIntent intent = payments.confirm(grant.paymentIntentId(), grant.userId(), RequestInfo.of(request));
     return PaymentStatus.of(intent, payments.now());
+  }
+
+  /**
+   * Recovery path with the client credentials: charges a payment the customer already approved, when the merchant
+   * lost its token (see {@link AuthorizationService#approvingCustomer}). Idempotent like {@link #charge}.
+   */
+  @PostMapping("/payment-intents/{id}/charge")
+  PaymentStatus chargeApproved(@AuthenticationPrincipal MerchantPrincipal merchant, @PathVariable UUID id,
+      HttpServletRequest request) {
+    UUID customer = authorization.approvingCustomer(merchant.merchantId(), id);
+    return PaymentStatus.of(payments.confirm(id, customer, RequestInfo.of(request)), payments.now());
   }
 
   @GetMapping("/payment-intents/{id}")

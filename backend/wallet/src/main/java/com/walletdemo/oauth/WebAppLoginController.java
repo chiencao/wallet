@@ -58,8 +58,7 @@ class WebAppLoginController {
 
   @GetMapping(LOGIN_PATH)
   ResponseEntity<Void> login(@RequestParam(required = false) String returnTo) {
-    String target = returnTo != null && RETURN_TO.matcher(returnTo).matches() && !returnTo.contains("//")
-        ? returnTo : "/wallet/";
+    String target = safeTarget(returnTo);
     String state = Hashing.randomToken(32);
     String verifier = Hashing.randomToken(32); // 43 characters, 256 bits
     String txValue = state + "." + verifier + "." + b64(target);
@@ -78,11 +77,15 @@ class WebAppLoginController {
   @GetMapping(CALLBACK_PATH)
   ResponseEntity<Void> callback(@RequestParam(required = false) String code,
       @RequestParam(required = false) String state, @RequestParam(required = false) String error,
-      HttpServletRequest request) {
+      @RequestParam(required = false) String iss, HttpServletRequest request) {
     String[] tx = txValue(request);
     if (tx == null || state == null || !Hashing.constantTimeEquals(tx[0], state)) {
       // No sign-in started from this browser, or a forged / stale callback (login CSRF): do not sign in.
       return redirect("/wallet/signin?error=login_expired", null);
+    }
+    if (!authorization.issuer().equals(iss)) {
+      // RFC 9207: the answer must come from our own authorization server (mix-up defence).
+      return redirect("/wallet/signin?error=login_failed", null);
     }
     if (error != null || code == null) {
       return redirect("/wallet/signin?error=" + enc(error == null ? "missing_code" : error), null);
@@ -93,8 +96,22 @@ class WebAppLoginController {
     } catch (OAuthException e) {
       return redirect("/wallet/signin?error=login_failed", null);
     }
-    String target = new String(Base64.getUrlDecoder().decode(tx[2]), StandardCharsets.UTF_8);
-    return redirect(target, session);
+    // Checked again here: the cookie is not signed, so its target is never trusted blindly (no open redirect).
+    return redirect(safeTarget(decode(tx[2])), session);
+  }
+
+  /** The app's own pages only; anything else becomes {@code /wallet/}. */
+  static String safeTarget(String returnTo) {
+    return returnTo != null && RETURN_TO.matcher(returnTo).matches() && !returnTo.contains("//")
+        ? returnTo : "/wallet/";
+  }
+
+  private static String decode(String b64) {
+    try {
+      return new String(Base64.getUrlDecoder().decode(b64), StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
   }
 
   private ResponseEntity<Void> redirect(String location, Session session) {

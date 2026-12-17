@@ -76,6 +76,10 @@ public class OAuthClients {
       id = request.getParameter("client_id");
       secret = request.getParameter("client_secret");
     }
+    String formId = request.getParameter("client_id");
+    if (formId != null && id != null && !formId.equals(id)) {
+      return Optional.empty(); // a client_id in the body must name the client that authenticated
+    }
     if (id == null || secret == null || secret.isEmpty()) {
       return Optional.empty();
     }

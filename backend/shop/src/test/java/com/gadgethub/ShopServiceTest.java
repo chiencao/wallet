@@ -16,6 +16,7 @@ import com.gadgethub.ShopStore.Checkout;
 import com.gadgethub.ShopStore.Order;
 import com.gadgethub.WalletMerchantClient.Payment;
 import com.gadgethub.WalletMerchantClient.PaymentRequest;
+import com.gadgethub.WalletMerchantClient.Pushed;
 import com.gadgethub.WalletMerchantClient.Token;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,6 +36,7 @@ import org.mockito.ArgumentCaptor;
 class ShopServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-17T10:00:00Z");
+  private static final String ISS = "http://wallet.test";
 
   private final ShopStore store = mock(ShopStore.class);
   private final WalletMerchantClient wallet = mock(WalletMerchantClient.class);
@@ -63,9 +65,10 @@ class ShopServiceTest {
   @Test
   void checkoutPushesTheChallengeOfTheVerifierItStoresAndSendsOnlyARequestUri() {
     when(store.cart()).thenReturn(List.of(new CartLine("HP-100", "Headphones", 5999, 1)));
-    when(wallet.pushAuthorization(any(), any())).thenReturn("urn:ietf:params:oauth:request_uri:abc");
-    String url = shop.checkout();
-    assertThat(url).isEqualTo("http://wallet.test/oauth2/authorize?client_id=gadgethub"
+    when(wallet.pushAuthorization(any(), any())).thenReturn(
+        new Pushed("urn:ietf:params:oauth:request_uri:abc", 900, paymentId));
+    var started = shop.checkout();
+    assertThat(started.walletUrl()).isEqualTo("http://wallet.test/oauth2/authorize?client_id=gadgethub"
         + "&request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3Aabc");
 
     ArgumentCaptor<String> state = ArgumentCaptor.forClass(String.class);
@@ -78,6 +81,8 @@ class ShopServiceTest {
     assertThat(pushed.getValue().codeChallenge()).isEqualTo(ShopService.codeChallenge(verifier.getValue()))
         .isNotEqualTo(verifier.getValue());
     assertThat(pushed.getValue().amountMinor()).isEqualTo(5999);
+    assertThat(started.state()).isEqualTo(state.getValue()); // goes into the browser's cookie
+    verify(store).setWalletPaymentId(any(), eq(paymentId)); // known from the start, for recovery
   }
 
   @Test
@@ -89,15 +94,16 @@ class ShopServiceTest {
   @Test
   void returnWithAStateThatIsNotOursNeverCallsTheWallet() {
     when(store.checkoutByState(any())).thenReturn(Optional.empty());
-    assertThat(shop.handleReturn("code", "not-ours", null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
-    assertThat(shop.handleReturn("code", null, null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    assertThat(shop.handleReturn("code", "not-ours", null, ISS, "not-ours").state())
+        .isEqualTo(ReturnState.NOT_COMPLETED);
+    assertThat(shop.handleReturn("code", null, null, ISS, null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
     verify(wallet, never()).redeemCode(any(), any());
   }
 
   @Test
   void declinedAtTheWalletIsCancelled() {
     when(store.checkoutByState("s")).thenReturn(Optional.of(checkout));
-    assertThat(shop.handleReturn(null, "s", "access_denied").state()).isEqualTo(ReturnState.CANCELLED);
+    assertThat(shop.handleReturn(null, "s", "access_denied", ISS, "s").state()).isEqualTo(ReturnState.CANCELLED);
     verify(wallet, never()).redeemCode(any(), any());
   }
 
@@ -108,15 +114,14 @@ class ShopServiceTest {
     when(wallet.redeemCode("code", "verifier-of-this-order")).thenReturn(token);
 
     when(wallet.charge("wat_x")).thenReturn(new Payment(paymentId, "SUCCEEDED", 100, "USD", "GH-ABCDEFGH"));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.NOT_COMPLETED);
     when(wallet.charge("wat_x")).thenReturn(new Payment(paymentId, "SUCCEEDED", 9800, "USD", "GH-OTHER"));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.NOT_COMPLETED);
     verify(store, never()).markPaid(any(), any());
 
     when(wallet.charge("wat_x")).thenReturn(new Payment(paymentId, "SUCCEEDED", 9800, "USD", "GH-ABCDEFGH"));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.PAID);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.PAID);
     verify(store).markPaid(orderId, NOW);
-    verify(store, org.mockito.Mockito.atLeastOnce()).setWalletPaymentId(orderId, paymentId);
   }
 
   @Test
@@ -124,24 +129,51 @@ class ShopServiceTest {
     when(store.checkoutByState("s")).thenReturn(Optional.of(checkout));
     when(wallet.redeemCode(any(), any())).thenReturn(token);
     when(wallet.charge(any())).thenThrow(new WalletMerchantClient.WalletRejectedException("insufficient-funds", "x"));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.NO_FUNDS);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.NO_FUNDS);
   }
 
   @Test
-  void spentCodeFallsBackToAskingTheWalletAboutThePayment() {
+  void aLostOrRevokedTokenIsRecoveredWithTheClientCredentials() {
+    // Review finding: two returns at once, or a lost token response, left an approved payment uncharged.
     Order withPayment = new Order(orderId, "GH-ABCDEFGH", 9800, "PENDING", paymentId, NOW, null);
-    when(store.checkoutByState("s")).thenReturn(Optional.of(checkout));
+    when(store.checkoutByState("s")).thenReturn(Optional.of(new Checkout(withPayment, "verifier-of-this-order")));
     when(store.byId(orderId)).thenReturn(Optional.of(withPayment));
     when(wallet.redeemCode(any(), any())).thenThrow(new WalletMerchantClient.WalletRejectedException("invalid_grant",
         "x"));
-    when(wallet.getPayment(paymentId)).thenReturn(new Payment(paymentId, "SUCCEEDED", 9800, "USD", "GH-ABCDEFGH"));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.PAID);
+    when(wallet.chargeApproved(paymentId)).thenReturn(new Payment(paymentId, "SUCCEEDED", 9800, "USD", "GH-ABCDEFGH"));
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.PAID);
+
+    when(wallet.chargeApproved(paymentId)).thenThrow(new WalletMerchantClient.WalletRejectedException(
+        "payment-not-approved", "x"));
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.NOT_COMPLETED);
+  }
+
+  @Test
+  void aReturnInAnotherBrowserOrFromAnotherIssuerIsNotRedeemed() {
+    when(store.checkoutByState("s")).thenReturn(Optional.of(checkout));
+    // The victim's browser has no checkout cookie (or another one): the attacker's order is not paid with it.
+    assertThat(shop.handleReturn("code", "s", null, ISS, null).state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "other").state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    // An answer naming another authorization server (RFC 9207).
+    assertThat(shop.handleReturn("code", "s", null, "https://evil.example", "s").state())
+        .isEqualTo(ReturnState.NOT_COMPLETED);
+    verify(wallet, never()).redeemCode(any(), any());
+  }
+
+  @Test
+  void aTokenForAnotherPaymentIsNeverCharged() {
+    Order withPayment = new Order(orderId, "GH-ABCDEFGH", 9800, "PENDING", paymentId, NOW, null);
+    when(store.checkoutByState("s")).thenReturn(Optional.of(new Checkout(withPayment, "verifier-of-this-order")));
+    when(wallet.redeemCode(any(), any())).thenReturn(new Token("wat_y", "Bearer", 300, "payment",
+        List.of(Map.of("type", "payment", "payment_id", UUID.randomUUID().toString()))));
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.NOT_COMPLETED);
+    verify(wallet, never()).charge(any());
   }
 
   @Test
   void walletDownMeansUnverifiedNotFailed() {
     when(store.checkoutByState("s")).thenReturn(Optional.of(checkout));
     when(wallet.redeemCode(any(), any())).thenThrow(new WalletMerchantClient.WalletUnavailableException("down", null));
-    assertThat(shop.handleReturn("code", "s", null).state()).isEqualTo(ReturnState.UNVERIFIED);
+    assertThat(shop.handleReturn("code", "s", null, ISS, "s").state()).isEqualTo(ReturnState.UNVERIFIED);
   }
 }

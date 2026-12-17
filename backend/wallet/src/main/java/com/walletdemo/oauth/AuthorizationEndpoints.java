@@ -3,6 +3,7 @@ package com.walletdemo.oauth;
 
 import com.walletdemo.auth.SsoSessions;
 import com.walletdemo.shared.web.GlobalExceptionHandler;
+import com.walletdemo.shared.web.IpRateLimiter;
 import com.walletdemo.shared.web.RequestInfo;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLEncoder;
@@ -35,6 +36,10 @@ class AuthorizationEndpoints {
   private final AuthorizationService authorization;
   private final OAuthClients clients;
   private final SsoSessions ssoSessions;
+  /** Each authorization request writes a row: bound how many one IP can create. */
+  private final IpRateLimiter authorizeLimiter = new IpRateLimiter(AUTHORIZE_PER_MINUTE);
+
+  static final int AUTHORIZE_PER_MINUTE = 120;
 
   AuthorizationEndpoints(AuthorizationService authorization, OAuthClients clients, SsoSessions ssoSessions) {
     this.authorization = authorization;
@@ -68,7 +73,8 @@ class AuthorizationEndpoints {
     OAuthClient client = clients.authenticate(request);
     var pushed = authorization.push(client, form, idempotencyKey, RequestInfo.of(request));
     return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
-        .body(Map.of("request_uri", pushed.requestUri(), "expires_in", pushed.expiresIn()));
+        .body(Map.of("request_uri", pushed.requestUri(), "expires_in", pushed.expiresIn(),
+            "payment_id", pushed.paymentId().toString()));
   }
 
   @PostMapping(path = "/oauth2/token", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
@@ -81,12 +87,20 @@ class AuthorizationEndpoints {
 
   /**
    * Browser arrives from a client. Signed in at the wallet already ({@code wallet_sso}) → straight to the next step;
-   * else → the sign-in page, which continues the same request.
+   * else → the sign-in page, which continues the same request. A payment needs a recent sign-in
+   * ({@link SsoSessions#PAYMENT_REAUTH}): an older session must type the password again (like OIDC {@code max_age}).
    */
   @GetMapping("/oauth2/authorize")
-  ResponseEntity<Void> authorize(@RequestParam MultiValueMap<String, String> params, HttpServletRequest request) {
+  ResponseEntity<?> authorize(@RequestParam MultiValueMap<String, String> params, HttpServletRequest request) {
+    long wait = authorizeLimiter.tryAcquire(request.getRemoteAddr());
+    if (wait > 0) {
+      return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header(HttpHeaders.RETRY_AFTER, Long.toString(wait))
+          .build();
+    }
     OAuthRequest authRequest = authorization.authorizationRequest(params);
-    UUID userId = ssoSessions.currentUser(request).orElse(null);
+    UUID userId = authorization.client(authRequest).isWeb()
+        ? ssoSessions.currentUser(request).orElse(null)
+        : ssoSessions.currentUser(request, SsoSessions.PAYMENT_REAUTH).orElse(null);
     String location = userId == null
         ? "/wallet/signin?req=" + authRequest.id()
         : authorization.nextStep(authRequest, userId, RequestInfo.of(request));

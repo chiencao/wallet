@@ -71,11 +71,13 @@ public class AuthorizationService {
   // ------------------------------------------------------------------------------------------ PAR (merchants)
 
   /** Result of a pushed authorization request: the {@code request_uri} the browser takes to /oauth2/authorize. */
-  record Pushed(String requestUri, long expiresIn) {}
+  record Pushed(String requestUri, long expiresIn, UUID paymentId) {}
 
   /**
    * Validates a merchant's authorization request, creates its payment intent (idempotent on the
-   * {@code Idempotency-Key}) and stores the request. The browser never carries the amount, so it cannot change it.
+   * {@code Idempotency-Key}) and stores the request, in one transaction. The browser never carries the amount, so it
+   * cannot change it. A replay must repeat the same parameters (amount, order, state, PKCE challenge); it returns the
+   * same request while that is still open.
    */
   Pushed push(OAuthClient client, MultiValueMap<String, String> form, String idempotencyKey, RequestInfo info) {
     require("code".equals(form.getFirst("response_type")), "response_type must be code.");
@@ -90,15 +92,30 @@ public class AuthorizationService {
     PaymentDetail payment = paymentDetail(form.getFirst("authorization_details"));
 
     var merchant = new MerchantPrincipal(client.merchantId(), client.name(), client.sellerUserId());
-    PaymentIntent intent = payments.create(merchant, idempotencyKey,
-        new CreateIntent(payment.amountMinor(), payment.currency(), payment.orderRef(), client.redirectUri()), info)
-        .intent();
-    Instant now = clock.instant();
-    requests.insert(UUID.randomUUID(), client.clientId(), client.redirectUri(), client.scope(), state, challenge,
-        intent.id(), intent.expiresAt(), now);
-    OAuthRequest request = requests.findByPaymentIntent(intent.id()).orElseThrow();
-    long expiresIn = Math.max(0, Duration.between(now, request.expiresAt()).toSeconds());
-    return new Pushed(REQUEST_URI_PREFIX + request.id(), expiresIn);
+    return tx.execute(s -> {
+      PaymentIntent intent;
+      try {
+        intent = payments.create(merchant, idempotencyKey,
+            new CreateIntent(payment.amountMinor(), payment.currency(), payment.orderRef(), client.redirectUri()), info)
+            .intent();
+      } catch (ApiException e) { // invalid amount / currency / order ref, Idempotency-Key missing or reused
+        throw new OAuthException(HttpStatus.BAD_REQUEST, e.slug().startsWith("idempotency")
+            ? "invalid_request" : "invalid_authorization_details", e.getMessage());
+      }
+      Instant now = clock.instant();
+      requests.insert(UUID.randomUUID(), client.clientId(), client.redirectUri(), client.scope(), state, challenge,
+          intent.id(), intent.expiresAt(), now);
+      OAuthRequest request = requests.findByPaymentIntent(intent.id()).orElseThrow();
+      if (!request.state().equals(state) || !request.codeChallenge().equals(challenge)) {
+        throw OAuthException.invalidRequest(
+            "This Idempotency-Key was used with another state or code_challenge: retry with the same parameters.");
+      }
+      if (!request.isOpenAt(now)) {
+        throw OAuthException.invalidRequest("This payment request was already answered or has expired.");
+      }
+      long expiresIn = Math.max(0, Duration.between(now, request.expiresAt()).toSeconds());
+      return new Pushed(REQUEST_URI_PREFIX + request.id(), expiresIn, intent.id());
+    });
   }
 
   private record PaymentDetail(Number amountMinor, String currency, String orderRef) {}
@@ -278,6 +295,24 @@ public class AuthorizationService {
     return details;
   }
 
+  // ------------------------------------------------------------------------------------------ recovery charge
+
+  /**
+   * The customer who approved {@code paymentIntentId}, for the merchant's recovery charge with its client
+   * credentials: when the token was lost (a timed-out token response, or revoked because the shop presented the code
+   * twice), the customer's approval still stands and the merchant can complete it. 404 if the payment is not this
+   * merchant's; 409 if the customer has not approved it.
+   */
+  public UUID approvingCustomer(UUID merchantId, UUID paymentIntentId) {
+    OAuthRequest request = requests.findByPaymentIntent(paymentIntentId)
+        .filter(r -> clients.find(r.clientId()).map(c -> merchantId.equals(c.merchantId())).orElse(false))
+        .orElseThrow(() -> ApiException.notFound("payment-not-found", "Payment not found."));
+    if (!OAuthRequest.APPROVED.equals(request.status())) {
+      throw ApiException.conflict("payment-not-approved", "The customer has not approved this payment.");
+    }
+    return request.userId();
+  }
+
   // ------------------------------------------------------------------------------------------ token endpoint
 
   /** {@code grant_type=authorization_code} for a merchant: code + PKCE verifier → access token for one payment. */
@@ -285,11 +320,13 @@ public class AuthorizationService {
     if (!"authorization_code".equals(form.getFirst("grant_type"))) {
       throw new OAuthException(HttpStatus.BAD_REQUEST, "unsupported_grant_type", "Only authorization_code.");
     }
-    OAuthRequest request = redeem(client.clientId(), form.getFirst("code"), form.getFirst("redirect_uri"),
-        form.getFirst("code_verifier"), info);
     String token = ACCESS_TOKEN_PREFIX + Hashing.randomToken(32);
-    Instant now = clock.instant();
-    requests.insertAccessToken(Hashing.sha256Hex(token), request.id(), now.plus(ACCESS_TOKEN_TTL), now);
+    // Burning the code and storing the token commit together: never a spent code without its token.
+    OAuthRequest request = redeem(client.clientId(), form.getFirst("code"), form.getFirst("redirect_uri"),
+        form.getFirst("code_verifier"), info, r -> {
+          Instant now = clock.instant();
+          requests.insertAccessToken(Hashing.sha256Hex(token), r.id(), now.plus(ACCESS_TOKEN_TTL), now);
+        });
     PaymentIntent intent = payments.get(request.paymentIntentId());
 
     var detail = new LinkedHashMap<String, Object>();
@@ -310,14 +347,15 @@ public class AuthorizationService {
   /** The wallet web app's backend redeems its own code in-process (its redirect URI and client are fixed). */
   public UUID redeemWebCode(String code, String codeVerifier, RequestInfo info) {
     OAuthClient web = clients.web();
-    return redeem(web.clientId(), code, web.redirectUri(), codeVerifier, info).userId();
+    return redeem(web.clientId(), code, web.redirectUri(), codeVerifier, info, r -> { }).userId();
   }
 
   /**
    * Checks and burns a code: right client, same redirect URI, within 60 s, PKCE verifier matches. A code presented
    * a second time is treated as stolen (RFC 6749 §4.1.2): the tokens already issued from it are revoked.
    */
-  private OAuthRequest redeem(String clientId, String code, String redirectUri, String verifier, RequestInfo info) {
+  private OAuthRequest redeem(String clientId, String code, String redirectUri, String verifier, RequestInfo info,
+      java.util.function.Consumer<OAuthRequest> inSameTransaction) {
     if (code == null || code.isBlank()) {
       throw OAuthException.invalidRequest("code is required.");
     }
@@ -340,6 +378,7 @@ public class AuthorizationService {
         return "invalid";
       }
       requests.markCodeUsed(request.id(), now);
+      inSameTransaction.accept(request);
       return request;
     });
     if (outcome instanceof OAuthRequest request) {
