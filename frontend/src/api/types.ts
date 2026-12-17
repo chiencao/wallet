@@ -45,6 +45,7 @@ export type PaymentView = {
   orderRef: string
   status: PaymentStatus
   expiresAt: string
+  merchantReturnUrl: string // back to the merchant's site (its return page shows the order status)
 }
 export type ConfirmResponse = { status: PaymentStatus; redirectUrl: string }
 

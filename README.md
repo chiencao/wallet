@@ -8,7 +8,7 @@ agents wrote the code, I scoped, directed, reviewed and decided.
 
 - **Live demo:** _TBD (Render + Neon; see [docs/deploy.md](docs/deploy.md))._ The free instance sleeps after 15 idle
   minutes: the first request then takes about a minute.
-- **Demo accounts** (also on the portal page): `alice@demo.local`, `bob@demo.local`, `seller@demo.local`,
+- **Demo accounts:** `alice@demo.local`, `bob@demo.local`, `seller@demo.local`,
   `admin@demo.local`, password `DemoPass-2026!`. Public demo data. You can also sign up.
 
 ## Run it (one command)
@@ -17,22 +17,32 @@ agents wrote the code, I scoped, directed, reviewed and decided.
 docker compose up --build
 ```
 
-Open http://localhost:8080 (portal → Bank, Shop, Wallet). Alert emails: http://localhost:8025 (Mailpit).
-Only Docker is needed: keys and secrets are generated on first start into a Docker volume (nothing secret in the repo).
+Three separate systems start, each on its own port:
+
+| System | URL |
+|---|---|
+| Wallet (users and admin) | http://localhost:8080 |
+| Demo Bank (top up a wallet) | http://localhost:8090 |
+| Gadget Hub (shop checkout) | http://localhost:8070 |
+| Alert emails (Mailpit) | http://localhost:8025 |
+
+Only Docker is needed: keys and secrets are generated on first start, one Docker volume per system (nothing secret in
+the repo).
 
 | Also | Command |
 |---|---|
-| Backend tests (Testcontainers) | `cd backend && ./mvnw verify` |
+| Backend tests (Testcontainers: each app, then the three together) | `cd backend && ./mvnw verify` |
 | Frontend tests + build | `cd frontend && npm ci && npm test && npm run build` |
-| End-to-end (Playwright, in Docker, 19 tests) | `docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e` (or `bash e2e/run.sh` if ports 8080/8025/5432 are busy); see [e2e/README.md](e2e/README.md) |
-| Two instances, job runs once | `bash scripts/ha-demo.sh` (nginx on :8088 in front of two app instances) |
+| End-to-end (Playwright, in Docker, 19 tests) | `docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e` (or `bash e2e/run.sh` if the ports are busy); see [e2e/README.md](e2e/README.md) |
+| Two instances, job runs once | `bash scripts/ha-demo.sh` (nginx on :8088 in front of two wallet instances) |
 
 ## Try this (5 minutes)
 
-1. **Pay at the shop**: Shop → *Pay with Wallet* → sign in as Alice → *Pay* → back on the shop: "Order paid ✓".
+1. **Pay at the shop**: open the shop (:8070) → *Pay with Wallet* → sign in as Alice → *Pay* → back on the shop: "Order paid ✓".
 2. **Seller income**: sign in as `seller@demo.local` → the payment is in Activity.
-3. **Top up**: Wallet dashboard → *Top up at bank* (virtual account pre-filled) → amount → *Top up*: the bank sends a
-   signed webhook and the balance updates.
+3. **Top up**: Wallet dashboard → *Top up at bank* opens the bank's own site (virtual account pre-filled) → amount →
+   *Top up*: the bank's server sends a signed webhook to the wallet's server (not through your browser) and the
+   balance updates. The bank page shows what the wallet answered (`HTTP 200 CREDITED`).
 4. **Break it**: at the bank pick *Simulate problems → Don't send webhook* and top up again: the bank has the money,
    the wallet does not.
 5. **Catch it**: sign in as admin → *Run now* for today → the run shows `MISSING_IN_WALLET` and a balance mismatch;
@@ -60,22 +70,29 @@ This is larger than the brief's "3–4 hours" guide on purpose; the extra pieces
 
 ## Architecture
 
-One Spring Boot app (Java 25, Spring Boot 4.1.3) and one Postgres, deployed once: a **modular monolith**.
+Three separate systems, as three companies would run them: the **wallet**, a **bank** and a **shop**. Each is its
+own Spring Boot app (Java 25, Spring Boot 4.1.3), with its own container, URL, database, database login and
+secrets. They live in one repo (three Maven modules) only because this is a demo.
 
 ```
-┌──────────────────────────── one deployable ─────────────────────────────┐
-│ portal (/)     bank (/bank, Thymeleaf + API)     shop (/shop, Thymeleaf) │
-│ wallet API (/api/**)  +  wallet SPA (/wallet/**, React)                  │
-│ Postgres schemas:  wallet  ·  bank  ·  shop   (each owned by one module) │
-└──────────────────────────────────────────────────────────────────────────┘
+ browser ──► Wallet :8080 (API + React SPA)     Bank :8090 (pages + API)        Shop :8070 (pages)
+               │  db: wallet                       │  db: bank                       │  db: shop
+               │◄── webhook: deposit.completed ────┤  HMAC-SHA256 signature          │
+               ├── statement API ─────────────────►│  OAuth2 client credentials,     │
+               │                                   │  private_key_jwt                │
+               │◄── payment intents (merchant API) ──────────────────────────────────┤  API key
 ```
 
-- The bank and the shop are "outside systems": they talk to the wallet **only over HTTP**, with their own
-  credentials, never through Java classes or each other's tables. An ArchUnit test enforces the boundaries, so
-  splitting them into separate services is configuration only.
-- One Flyway instance per schema, plain SQL with `JdbcClient` (no ORM: locking and constraints are explicit).
-- Frontend: React + Vite + TypeScript + TanStack Query + Tailwind, served by Spring Boot from the same origin
-  (no CORS; cookies just work). Bank, shop and portal are small server-rendered pages.
+- **No shared code, no shared database.** The modules depend only on libraries, never on each other, so the compiler
+  keeps them apart. Each database login can open only its own database. In Docker they sit on separate networks:
+  wallet↔bank and wallet↔shop; the bank and the shop cannot even reach each other.
+- **Each system holds only its own secrets.** The bank knows the wallet only by its public key (and the shared webhook
+  secret); the wallet stores only a hash of the API key it gave the shop.
+- **Calls between systems are server to server**, so they never show up in the browser's network tab. To make them
+  visible, the bank page shows the wallet's answer to each webhook.
+- Inside the wallet: plain SQL with `JdbcClient` (no ORM: locking and constraints are explicit), Flyway, and a
+  React + Vite + TypeScript + TanStack Query + Tailwind SPA served from the same origin as its API (no CORS). The
+  bank and the shop are small server-rendered pages.
 - Full design: [docs/design.md](docs/design.md).
 
 ## Money handling
@@ -159,8 +176,9 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
 3. **Phase 2:** an end-to-end agent (Playwright) and an **independent review agent** (read-only, given the code and
    the grading criteria, not my conclusions), plus lead fixes.
 
-**Evals that gate the agents' code:** 296 backend tests (Testcontainers Postgres, including concurrency and
-idempotency races, the RBAC matrix, database trigger tests, ArchUnit module boundaries), 33 frontend unit tests,
+**Evals that gate the agents' code:** 302 backend tests (Testcontainers Postgres: 253 wallet, including concurrency and
+idempotency races, the RBAC matrix and database trigger tests; 20 bank; 5 shop; 24 system tests that boot the three
+apps together, including one proving no system can open another's database), 33 frontend unit tests,
 19 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
 `scripts/ha-demo.sh`, and CI running all of them.
 
@@ -178,16 +196,25 @@ idempotency races, the RBAC matrix, database trigger tests, ArchUnit module boun
   reporting insufficient funds, parallel refreshes looking like token theft, a partial-day reconciliation becoming
   final, unbounded Argon2 memory, and three smaller ones). All fixed with tests; see
   `agent-log/*-review-fixes.md`.
+- **Three systems, not one app:** the first version ran the bank, shop and wallet in one deployable (modules talking
+  over HTTP to themselves). Checking the flows in the browser, I saw this did not look like three companies, so I
+  had the agent split them into three apps with their own databases, logins, secrets and networks.
+- **A bug I found by clicking through:** every failed checkout left a PENDING order in the shop's "Recent orders".
+  The shop now lists paid orders only and expires unfinished checkouts after 20 minutes.
 - **Prompt injection:** the brief's web page contains a hidden "note for AI agents"; it was ignored on purpose.
 
 ## Repository map
 
 ```
-backend/    Spring Boot app: shared, auth, ledger, transfer, payment, bankintegration, reconciliation, admin, bank, shop, portal
+backend/    Maven build of three separate apps:
+  wallet/        the wallet (auth, ledger, transfer, payment, bankintegration, reconciliation, admin)
+  bank/          Demo Bank (top-up page, OAuth2 token endpoint, statement API, signed webhooks)
+  shop/          Gadget Hub (cart, checkout through the wallet's merchant API)
+  system-tests/  boots all three in one JVM and tests the flows between them over HTTP
 frontend/   React SPA for /wallet (user + admin)
 e2e/        Playwright end-to-end tests (run in Docker)
 docs/       design.md (full design), deploy.md (free deploy guide)
-docker/     secrets generator, nginx for the two-instance demo
+docker/     one Dockerfile per system, secrets generator, Postgres init (3 databases), nginx for the HA demo
 scripts/    fingerprint tools, commit-trailer check, ha-demo
 agent-log/  one file per finished agent task
 AGENTS.md   agent rules from the brief · CLAUDE.md  project context for agents

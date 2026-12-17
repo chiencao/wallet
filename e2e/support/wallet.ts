@@ -1,5 +1,6 @@
 // nexxo-fp: 5edcebfc
 import { expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { BANK_URL } from '../playwright.config'
 import { apiSignInOk, apiSignUp, uniqueUser, type User } from './api'
 
 /** "$1,234.50" for 123450 cents (same format as the SPA). */
@@ -47,13 +48,14 @@ export async function newUserElsewhere(browser: Browser, label: string): Promise
 }
 
 /**
- * Bank top-up as a customer would do it: dashboard "Top up at bank" (the bank page is pre-filled with ?va=),
+ * Bank top-up as a customer would do it: dashboard "Top up at bank" opens the bank's own site (another origin),
+ * pre-filled with ?va=; then
  * amount, optional simulated problem, "Top up". Returns the bank reference (BNK-...).
  */
 export async function topUpAtBank(page: Page, amount: string, problem?: "Don't send webhook" | 'Send webhook twice'): Promise<string> {
   await page.goto('/wallet/')
   await page.getByRole('link', { name: 'Top up at bank' }).click()
-  await expect(page).toHaveURL(/\/bank\?va=\d+/)
+  await expect(page).toHaveURL(new RegExp(`^${BANK_URL}/\\?va=\\d+`))
   const va = new URL(page.url()).searchParams.get('va')!
   await expect(page.getByLabel('Virtual account')).toHaveValue(va)
   await page.getByLabel('Amount (USD)').fill(amount)

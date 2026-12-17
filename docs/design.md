@@ -5,15 +5,15 @@ The API contracts (§6) and schema (§5) are frozen after Phase 0. Change them o
 
 ## 1. Scope
 
-A USD wallet with a double-entry ledger, plus two simulated outside systems so the wallet can be used end to end:
+A USD wallet with a double-entry ledger, plus two simulated outside systems so the wallet can be used end to end.
+The three are **separate systems** (in the story: three companies), each its own app, URL, database and secrets:
 
-| Site | Path | Who uses it | What it does |
+| System | Local URL | Who uses it | What it does |
 |---|---|---|---|
-| Portal | `/` | everyone | 3 links (Bank, Shop, Wallet) + demo accounts and passwords |
-| Bank simulator | `/bank` | customer | one amount field + button: top up a wallet virtual account; chaos switches |
-| Shop (e-commerce) | `/shop` | customer | seeded cart, "Pay with Wallet" checkout only |
-| Wallet user site | `/wallet` | USER | balance, top up (link to bank), send money, activity, pay page for checkout |
-| Wallet admin site | `/wallet/admin` | ADMIN | reconciliation dashboard, transaction investigation |
+| Wallet user site | http://localhost:8080/wallet/ | USER | balance, top up (link to the bank's site), send money, activity, pay page for checkout |
+| Wallet admin site | http://localhost:8080/wallet/admin | ADMIN | reconciliation dashboard, transaction investigation |
+| Bank simulator ("Demo Bank") | http://localhost:8090/ | customer | one amount field + button: top up a wallet virtual account; chaos switches; shows what the wallet answered to each webhook |
+| Shop ("Gadget Hub") | http://localhost:8070/ | customer | seeded cart, "Pay with Wallet" checkout only |
 
 **Must:** minimal sign-up + seeded accounts; JWT with roles, logout revocation, RBAC; P2P transfers; history; bank top-up
 via signed webhook; shop checkout via merchant API + hosted pay page; daily reconciliation job (single instance) with
@@ -26,24 +26,34 @@ KYC/AML limits, mTLS (FAPI), admin 4-eyes approval for adjustments.
 
 ## 2. Architecture
 
-One Spring Boot app (Java 25, Spring Boot 4.1.3), one Postgres, deployed once (modular monolith):
+Three Spring Boot apps (Java 25, Spring Boot 4.1.3), three Maven modules in one repo, deployed separately:
 
 ```
-┌──────────────────────── one Spring Boot deployable ─────────────────────────┐
-│ portal (Thymeleaf)   bank (Thymeleaf + API)   shop (Thymeleaf + backend)     │
-│ wallet API (/api/**) + wallet SPA (React, /wallet/**)                        │
-│ schemas: wallet · bank · shop   (each module owns its schema)                │
-└──────────────────────────────────────────────────────────────────────────────┘
+ browser ──► Wallet :8080 (API + React SPA)     Bank :8090 (Thymeleaf + API)     Shop :8070 (Thymeleaf)
+               │  db: wallet (login wallet)        │  db: bank (login bank)          │  db: shop (login shop)
+               │                                   │                                 │
+               │◄── POST /api/webhooks/bank ───────┤  HMAC-SHA256 signature          │
+               ├── POST /oauth/token, GET /api/v1/…►  OAuth2 client credentials,     │
+               │                                      private_key_jwt                │
+               │◄── POST/GET /api/merchant/v1/payment-intents ───────────────────────┤  API key (Bearer sk_…)
 ```
 
-- Modules talk to each other **only over HTTP**, through their public APIs and configurable base URLs (`app.bank.base-url`,
-  `app.wallet.base-url`), never through each other's Java classes or tables. An ArchUnit test enforces it: `bank..` and
-  `shop..` must not depend on wallet packages and the reverse. Splitting into separate services later = configuration only.
-- Java packages (root `com.walletdemo`): `shared` (errors, money, security utils), `auth`, `ledger`, `transfer`,
-  `payment` (merchant API, payment intents, pay page API), `bankintegration` (webhook receiver, bank API client),
-  `reconciliation` (job, alerts), `admin` (admin APIs), `bank`, `shop`, `portal`.
-- Flyway: one Flyway instance per schema (`db/migration/wallet`, `db/migration/bank`, `db/migration/shop`), each with its own
-  history table, so agents never collide on version numbers.
+- The systems share **no code and no database**: module `wallet` (`com.walletdemo`), `bank` (`com.demobank`) and
+  `shop` (`com.gadgethub`) depend only on libraries, never on each other (the compiler enforces it). They talk only
+  over HTTP with their own authentication, through configured URLs. Inside Docker the URLs are container names on
+  separate networks (`wallet-bank`, `wallet-shop`; the bank and the shop share none); in production, public HTTPS URLs.
+- Each system holds **only its own secrets** (`docker/gen-secrets.sh` writes one file per system): the bank knows the
+  wallet only by its public key and the shared webhook secret; the wallet stores only the SHA-256 of the API key it
+  issued to the shop.
+- Each system has its **own database and login**; no login can connect to another system's database
+  (`docker/postgres-init.sql`, the same in `system-tests`).
+- Wallet packages: `shared` (errors, money, security utils), `auth`, `ledger`, `transfer`, `payment` (merchant API,
+  payment intents, pay page API), `bankintegration` (webhook receiver, bank API client), `reconciliation` (job,
+  alerts), `admin` (admin APIs). ArchUnit keeps the ledger independent of the modules that use it.
+- Tests: each module has its own tests; module `system-tests` boots the three apps in one JVM (three Spring contexts,
+  three databases, real HTTP between them) for the cross-system flows; Playwright drives the three containers.
+- Locally the three run on `localhost` with different ports. Browsers share cookies by host, not port, so the bank and
+  the shop use their own CSRF cookie names; deployed on different domains, cookies are fully separate.
 
 ### Docker (one command)
 
@@ -51,13 +61,16 @@ One Spring Boot app (Java 25, Spring Boot 4.1.3), one Postgres, deployed once (m
 
 | Service | Image | Port | Purpose |
 |---|---|---|---|
-| `secrets` | alpine + openssl (one-shot) | – | generates dev keys/secrets into volume `secrets` if missing (JWT key, wallet→bank client key, webhook HMAC secret, merchant API key + its hash, cron token) |
-| `postgres` | postgres:17 | 5432 | all schemas |
-| `mailpit` | axllent/mailpit | 8025 (UI) | catches alert emails locally |
-| `app` | built from `Dockerfile` | 8080 | the whole platform: open http://localhost:8080 |
+| `secrets` | alpine + openssl (one-shot) | – | generates dev keys/secrets, one volume per system (`wallet-secrets`, `bank-secrets`, `shop-secrets`) |
+| `postgres` | postgres:17 | 5432 | databases `wallet`, `bank`, `shop`, one login each |
+| `mailpit` | axllent/mailpit | 8025 (UI) | catches the wallet's alert emails locally |
+| `wallet` | `docker/wallet.Dockerfile` | 8080 | wallet API + SPA: http://localhost:8080 |
+| `bank` | `docker/bank.Dockerfile` | 8090 | Demo Bank: http://localhost:8090 |
+| `shop` | `docker/shop.Dockerfile` | 8070 | Gadget Hub: http://localhost:8070 |
 
-`docker compose --profile ha up --build` adds `app2` + `lb` (nginx, port 8088) to show the reconciliation job runs on only one
-instance. The Dockerfile is multi-stage (node → frontend build, maven → jar, JRE runtime), so the host needs only Docker.
+`docker compose --profile ha up --build` adds `wallet2` + `lb` (nginx, port 8088) to show the reconciliation job runs on
+only one wallet instance. The Dockerfiles are multi-stage (node → frontend build for the wallet, maven → jar, JRE
+runtime), so the host needs only Docker.
 
 ## 3. Authentication and authorization
 
@@ -79,7 +92,7 @@ instance. The Dockerfile is multi-stage (node → frontend build, maven → jar,
 
 | Caller | Credential | Allowed |
 |---|---|---|
-| anyone | – | `/`, `/bank/**`, `/shop/**`, `/wallet/**` static, `POST /api/auth/{signup,login,refresh}`, `/.well-known/jwks.json`, `/actuator/health` |
+| anyone | – | wallet `/`, `/wallet/**` static, `GET /api/config`, `POST /api/auth/{signup,login,refresh}`, `/.well-known/jwks.json`, `/actuator/health` |
 | USER | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/wallet`, `/api/transfers`, `/api/recipients`, `/api/transactions/**` (own only), `/api/payments/{id}` + `/confirm` |
 | ADMIN | JWT cookie | `/api/me`, `/api/auth/logout`, `/api/admin/**`. **No money-moving endpoints** (separation of duties) except the audited "post missing deposit" |
 | Merchant (shop backend) | `Authorization: Bearer sk_...` API key (SHA-256 hash in DB) | `/api/merchant/v1/**` |
@@ -92,10 +105,10 @@ A parameterised test checks every (caller × endpoint) pair: 401 / 403 / 2xx.
 **OAuth 2.0 client credentials grant with `private_key_jwt` client authentication** (RFC 6749 §4.4, RFC 7523; the
 FAPI 2.0 / Open Banking pattern without mTLS):
 1. Wallet signs a client assertion JWT (ES256, `iss`=`sub`=client id, `aud`=bank token URL, `jti`, `exp` ≤ 60 s) with its private key.
-2. `POST /bank/oauth/token` `grant_type=client_credentials&scope=statements:read&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=...`
+2. `POST <bank>/oauth/token` `grant_type=client_credentials&scope=statements:read&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=...`
 3. Bank verifies the signature with the wallet's registered public key, rejects a reused `jti`, and returns an access token
    (JWT signed by the bank, 5 minutes, `scope`).
-4. Wallet calls `GET /bank/api/v1/accounts/{pooledAccount}/statement?date=YYYY-MM-DD` with `Authorization: Bearer`.
+4. Wallet calls `GET <bank>/api/v1/accounts/{pooledAccount}/statement?date=YYYY-MM-DD` with `Authorization: Bearer`.
 No shared secret crosses the network. mTLS is skipped because the host terminates TLS at its proxy (README).
 
 ### Bank → Wallet (webhooks)
@@ -173,7 +186,7 @@ The pooled account balance = sum of transfers. Bank API clients (wallet client i
 | Bob | bob@demo.local | USER | $100.00, VA 9704000000000002 | customer |
 | Seller | seller@demo.local | USER | $0.00, VA 9704000000000003 | owner of merchant "Gadget Hub" |
 
-Demo password for all: shown on the portal page and README (public demo; README says so). The $100 balances are seeded as
+Demo password for all: shown in the README (public demo; README says so). The $100 balances are seeded as
 `BANK_DEPOSIT` journal entries **with matching `bank.transfers` rows** (yesterday's date), so the first run is clean.
 Shop: 3 products: headphones $59.99 ×1, USB-C cable $9.50 ×2, phone case $19.01 ×1 → cart total **$98.00**
 (below $100, so Alice can pay right away; a second checkout needs a bank top-up first: good demo of that flow).
@@ -206,7 +219,8 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 | POST /api/transfers | `{recipientEmail, amountMinor, memo?}` + Idempotency-Key | 201 `{transaction}` / replay 200 / 422 |
 | GET /api/transactions?cursor=&limit=20 | | `{items:[{id,type,direction,amountMinor,counterparty,memo,balanceAfterMinor,createdAt}], nextCursor}` |
 | GET /api/transactions/{id} | | item + `postings[]` (only if caller is a party) |
-| GET /api/payments/{id} | | `{id, merchantName, amountMinor, orderRef, status, expiresAt}` |
+| GET /api/payments/{id} | | `{id, merchantName, amountMinor, orderRef, status, expiresAt, merchantReturnUrl}` (*Cancel* / *Back to shop* go to `merchantReturnUrl`, the shop's return page with `?paymentId=`) |
+| GET /api/config | public | `{bankUrl}`: the bank's website for *Top up at bank* links (differs locally and on the host) |
 | POST /api/payments/{id}/confirm | | 200 `{status:"SUCCEEDED", redirectUrl}`; 422 insufficient funds / expired; repeat → same result |
 
 **Merchant API** (`Bearer sk_...`)
@@ -217,12 +231,12 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 **Bank → wallet webhook:** `POST /api/webhooks/bank`, body
 `{eventId, type:"deposit.completed", reference, vaNumber, amountMinor, currency, occurredAt}`.
 
-**Bank API** (`/bank/...`)
-| POST /bank/oauth/token | client credentials + private_key_jwt | `{access_token, token_type:"Bearer", expires_in:300, scope}` |
+**Bank API** (the bank's own origin, e.g. http://localhost:8090)
+| POST /oauth/token | client credentials + private_key_jwt | `{access_token, token_type:"Bearer", expires_in:300, scope}` |
 |---|---|---|
-| GET /bank/api/v1/accounts/{pooled}/statement?date= | Bearer, scope `statements:read` | `{date, openingMinor, closingMinor, entries:[{reference, vaNumber, amountMinor, createdAt}]}` |
-| POST /bank/topups (form from bank page) | `va`, `amount` (string "50.00"), `chaos` | redirect back with result message |
-| POST /bank/topups/{reference}/resend-webhook | | re-sends the webhook (demo of duplicate safety / repair) |
+| GET /api/v1/accounts/{pooled}/statement?date= | Bearer, scope `statements:read` | `{date, openingMinor, closingMinor, entries:[{reference, vaNumber, amountMinor, createdAt}]}` |
+| POST /topups (form from bank page) | `va`, `amount` (string "50.00"), `chaos` | redirect back with result message |
+| POST /topups/{reference}/resend-webhook | | re-sends the webhook (demo of duplicate safety / repair) |
 
 **Admin API** (ADMIN)
 | GET /api/admin/reconciliation/summary | | last run, open issues, ledger_ok, balance_ok |
@@ -249,19 +263,17 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 
 ## 8. UX
 
-**Portal `/`:** title, 3 cards (Bank / Shop / Wallet), demo accounts table, short "try this" script.
-
-**Bank `/bank`:** "Demo Bank". Field *Virtual account* (pre-filled from `?va=`), field *Amount (USD)*, button *Top up*.
+**Bank (http://localhost:8090/):** "Demo Bank". Field *Virtual account* (pre-filled from `?va=`), field *Amount (USD)*, button *Top up*.
 Collapsed "Simulate problems": radio None / Don't send webhook / Send webhook twice. Below: last 10 transfers with webhook
 status and a *Resend webhook* button.
 
-**Shop `/shop`:** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet*. Return page: "Order paid ✓" or
+**Shop (http://localhost:8070/):** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet*. Return page: "Order paid ✓" or
 "Payment not completed". *Recent orders* lists paid orders only: each click on *Pay with Wallet* opens a PENDING order,
 and a failed or cancelled payment leaves it open (the customer may top up and pay the same link). PENDING orders older
 than 20 minutes (payment link TTL 15 min + margin) become EXPIRED when the shop page loads; the return page still turns
 an EXPIRED order PAID if the wallet says the payment succeeded.
 
-**Wallet user `/wallet`:** Sign in / Sign up → Dashboard (balance, VA number, *Top up at bank* → `/bank?va=…`, *Send*,
+**Wallet user `/wallet`:** Sign in / Sign up → Dashboard (balance, VA number, *Top up at bank* → the bank's site `?va=…`, *Send*,
 recent activity) → Send (email shows name → amount → memo → Review → Confirm → Receipt) → Activity → Transaction detail
 (with ledger lines) → Pay page `/wallet/pay/{id}` (merchant, amount, order, *Pay*, *Cancel*) → back to shop.
 

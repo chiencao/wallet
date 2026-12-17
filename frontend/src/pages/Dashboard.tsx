@@ -1,6 +1,6 @@
 // nexxo-fp: 81334624
 import { Link } from 'react-router-dom'
-import { bankTopUpUrl, useRecentTransactions, useWallet } from '../api/queries'
+import { useBankTopUpUrl, useRecentTransactions, useWallet } from '../api/queries'
 import { useAuth } from '../auth/AuthContext'
 import { TransactionRow } from '../components/TransactionRow'
 import { ButtonAnchor, ButtonLink, Card, EmptyState, ErrorState, Loading } from '../components/ui'
@@ -14,6 +14,7 @@ export function Dashboard() {
   useTitle('Home')
   const { me } = useAuth()
   const wallet = useWallet()
+  const topUpUrl = useBankTopUpUrl(wallet.data?.vaNumber)
   const recent = useRecentTransactions(5)
 
   return (
@@ -52,7 +53,7 @@ export function Dashboard() {
             Send
           </ButtonLink>
           <ButtonAnchor
-            href={bankTopUpUrl(wallet.data?.vaNumber)}
+            href={topUpUrl}
             variant="ghost"
             className="text-white! ring-1 ring-white/50 hover:bg-white/10!"
           >

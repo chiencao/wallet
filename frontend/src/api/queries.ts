@@ -33,5 +33,20 @@ export function useTransactionsPaged(limit = 20) {
   })
 }
 
-/** Bank simulator top-up page for this wallet (full page navigation: it is outside the SPA). */
-export const bankTopUpUrl = (vaNumber?: string) => (vaNumber ? `/bank?va=${encodeURIComponent(vaNumber)}` : '/bank')
+type PublicConfig = { bankUrl: string }
+
+/** Public settings from the wallet server (the bank's website differs locally and on the host). */
+export function usePublicConfig() {
+  return useQuery({ queryKey: ['config'], queryFn: () => api<PublicConfig>('/api/config'), staleTime: Infinity })
+}
+
+/** The bank's top-up page for this wallet: another company's website, so a full page navigation. */
+export function bankTopUpUrl(bankUrl: string, vaNumber?: string) {
+  return vaNumber ? `${bankUrl}/?va=${encodeURIComponent(vaNumber)}` : `${bankUrl}/`
+}
+
+/** {@link bankTopUpUrl} once the config is loaded (undefined until then: the link renders without an href). */
+export function useBankTopUpUrl(vaNumber?: string) {
+  const config = usePublicConfig()
+  return config.data ? bankTopUpUrl(config.data.bankUrl, vaNumber) : undefined
+}

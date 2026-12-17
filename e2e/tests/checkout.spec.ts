@@ -1,5 +1,6 @@
 // nexxo-fp: fe2940e5
 import { expect, test } from '@playwright/test'
+import { SHOP_URL } from '../playwright.config'
 import { DEMO_PASSWORD, SELLER, getWallet } from '../support/api'
 import { expectBalance, fund, newSignedInUser, openAs } from '../support/wallet'
 
@@ -15,7 +16,7 @@ test.describe('UC7 + UC8 shop checkout', () => {
     const sellerBefore = (await getWallet(seller.page.request)).balanceMinor
 
     await test.step('UC7 checkout: shop → wallet pay page → Pay → shop shows "Order paid"', async () => {
-      await page.goto('/shop')
+      await page.goto(`${SHOP_URL}/`) // the shop's own site
       await expect(page.getByRole('heading', { name: /Gadget Hub/ })).toBeVisible()
       await expect(page.getByRole('row', { name: /Order total/ })).toContainText('$98.00')
       await page.getByRole('button', { name: 'Pay with Wallet' }).click()
@@ -26,7 +27,7 @@ test.describe('UC7 + UC8 shop checkout', () => {
       await expect(page.getByText('Awaiting payment')).toBeVisible()
       await page.getByRole('button', { name: 'Pay $98.00' }).click()
 
-      await expect(page).toHaveURL(/\/shop\/return/)
+      await expect(page).toHaveURL(new RegExp(`^${SHOP_URL}/return`))
       await expect(page.getByRole('heading', { name: 'Order paid ✓' })).toBeVisible()
       await expect(page.getByText(/total \$98\.00/)).toBeVisible()
       await expectBalance(page, 12000 - 9800)

@@ -1,10 +1,12 @@
 // nexxo-fp: 304d2951
 import { defineConfig, devices } from '@playwright/test'
 
-// The browser must reach the app as http://localhost:8080: the app builds absolute URLs from APP_BASE_URL
-// (shop → wallet pay page → shop), and Chrome forces HTTPS for a host named "app" (.app is HSTS-preloaded).
-// Inside the e2e container, global-setup.ts starts a TCP proxy localhost:8080 → app:8080 (see README.md).
-export const BASE_URL = process.env.BASE_URL ?? 'http://localhost:8080'
+// Three systems, three origins, as the browser sees them in docker compose: wallet :8080, bank :8090, shop :8070.
+// The apps build absolute URLs from their public base URLs (shop → wallet pay page → shop), so the browser must use
+// exactly these. Inside the e2e container, global-setup.ts proxies each localhost port to its container (README.md).
+export const BASE_URL = process.env.BASE_URL ?? 'http://localhost:8080' // the wallet
+export const BANK_URL = process.env.BANK_URL ?? 'http://localhost:8090'
+export const SHOP_URL = process.env.SHOP_URL ?? 'http://localhost:8070'
 
 export default defineConfig({
   testDir: './tests',

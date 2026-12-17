@@ -5,7 +5,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { api } from '../api/client'
-import { bankTopUpUrl, keys, useWallet } from '../api/queries'
+import { keys, useBankTopUpUrl, useWallet } from '../api/queries'
 import type { ConfirmResponse, PaymentView } from '../api/types'
 import { Alert, Badge, Button, ButtonAnchor, Card, DL, ErrorState, Loading, Mono } from '../components/ui'
 import { errorMessage, isNetworkError, slugOf, statusOf } from '../lib/errors'
@@ -13,13 +13,12 @@ import { formatDateTime } from '../lib/format'
 import { formatUsd } from '../lib/money'
 import { useTitle } from '../lib/useTitle'
 
-const SHOP_URL = '/shop'
-
 export function Pay() {
   useTitle('Pay')
   const { paymentId = '' } = useParams()
   const queryClient = useQueryClient()
   const wallet = useWallet()
+  const topUpUrl = useBankTopUpUrl(wallet.data?.vaNumber)
   const inFlight = useRef(false)
   const [openedAt] = useState(() => Date.now())
 
@@ -58,8 +57,9 @@ export function Pay() {
           title={statusOf(payment.error) === 404 ? 'Payment not found' : 'Could not load the payment'}
           onRetry={statusOf(payment.error) === 404 ? undefined : () => payment.refetch()}
         />
-        <ButtonAnchor href={SHOP_URL} variant="secondary">
-          Back to shop
+        {/* The merchant is unknown here (the payment did not load): go to the wallet instead. */}
+        <ButtonAnchor href="/wallet/" variant="secondary">
+          Go to my wallet
         </ButtonAnchor>
       </div>
     )
@@ -112,7 +112,7 @@ export function Pay() {
             <Alert title="Not enough money in your wallet">
               <p>{errorMessage(confirm.error)}</p>
               <p className="mt-1">
-                <a className="font-semibold underline" href={bankTopUpUrl(wallet.data?.vaNumber)}>
+                <a className="font-semibold underline" href={topUpUrl}>
                   Top up at bank
                 </a>{' '}
                 then come back to this page to pay.
@@ -122,7 +122,7 @@ export function Pay() {
           {!insufficient && !expired && !paid && shortBy > 0 && !confirm.isError && (
             <Alert tone="warning">
               Your balance is {formatUsd(shortBy)} short.{' '}
-              <a className="font-semibold underline" href={bankTopUpUrl(wallet.data?.vaNumber)}>
+              <a className="font-semibold underline" href={topUpUrl}>
                 Top up at bank
               </a>
             </Alert>
@@ -136,7 +136,8 @@ export function Pay() {
         </div>
 
         <div className="mt-6 flex flex-wrap justify-end gap-3">
-          <ButtonAnchor href={SHOP_URL} variant="secondary">
+          {/* Back to the merchant's own site: its return page asks the wallet for the status. */}
+          <ButtonAnchor href={p.merchantReturnUrl} variant="secondary">
             {paid || expired ? 'Back to shop' : 'Cancel'}
           </ButtonAnchor>
           {!expired && !fatal && (

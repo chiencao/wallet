@@ -1,24 +1,59 @@
 #!/usr/bin/env bash
 # nexxo-fp: c0a8e19f
-# Generates every key and secret the platform needs, as KEY=VALUE lines (stdout).
-# - docker compose runs it once and mounts the result as a properties file (see docker-compose.yml).
-# - For production (Render), run it locally and paste the lines as environment variables:
-#     bash docker/gen-secrets.sh
+# Generates the keys and secrets of the three systems. Each system gets only what it needs:
+#   wallet: its JWT signing keys, its private_key_jwt client key, the webhook secret, the SHA-256 of the merchant
+#           API key it issued to the shop, the cron token
+#   bank:   its token-signing keys, the wallet's *public* client key, the webhook secret
+#   shop:   its merchant API key
+# Usage:
+#   bash docker/gen-secrets.sh <dir>   writes <dir>/wallet.properties, bank.properties, shop.properties
+#                                      (docker compose does this once, into one volume per system)
+#   bash docker/gen-secrets.sh         prints the three sets (to paste as environment variables on the host)
 # EC keys are P-256, base64 DER (private: PKCS#8, public: X.509) so each fits on one line.
 set -euo pipefail
 command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
-ec_pair() { # $1 = name prefix → prints PREFIX_PRIVATE_KEY= and PREFIX_PUBLIC_KEY=
+ec_pair() { # $1 = name → sets ${1}_PRIV and ${1}_PUB
   openssl ecparam -name prime256v1 -genkey -noout -out "$work/k.pem" 2>/dev/null
-  echo "${1}_PRIVATE_KEY=$(openssl pkcs8 -topk8 -nocrypt -in "$work/k.pem" -outform DER | base64 | tr -d '\n')"
-  echo "${1}_PUBLIC_KEY=$(openssl ec -in "$work/k.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')"
+  printf -v "${1}_PRIV" '%s' "$(openssl pkcs8 -topk8 -nocrypt -in "$work/k.pem" -outform DER | base64 | tr -d '\n')"
+  printf -v "${1}_PUB" '%s' "$(openssl ec -in "$work/k.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')"
 }
 
-echo "# generated $(date -u +%Y-%m-%dT%H:%M:%SZ): DEV/DEMO secrets, never commit"
-ec_pair APP_JWT                 # wallet access tokens (ES256)
-ec_pair APP_BANK_CLIENT         # wallet's private_key_jwt client key; the bank registers the public half
-ec_pair APP_BANK_SIM            # bank simulator's own access-token signing key
-echo "APP_BANK_WEBHOOK_SECRET=whsec_$(openssl rand -hex 32)"
-echo "APP_SHOP_MERCHANT_API_KEY=sk_$(openssl rand -hex 32)"
-echo "APP_CRON_TOKEN=$(openssl rand -hex 32)"
+ec_pair JWT          # wallet access tokens (ES256)
+ec_pair CLIENT       # wallet's private_key_jwt key; the bank registers the public half
+ec_pair BANKTOKEN    # bank's own access-token signing key
+WEBHOOK_SECRET="whsec_$(openssl rand -hex 32)"           # bank signs webhooks, wallet verifies (HMAC-SHA256)
+MERCHANT_KEY="sk_$(openssl rand -hex 32)"                # issued by the wallet to the shop
+MERCHANT_KEY_SHA256="$(printf '%s' "$MERCHANT_KEY" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+CRON_TOKEN="$(openssl rand -hex 32)"
+stamp="# generated $(date -u +%Y-%m-%dT%H:%M:%SZ): DEV/DEMO secrets, never commit"
+
+wallet() {
+  echo "$stamp"
+  echo "APP_JWT_PRIVATE_KEY=$JWT_PRIV"
+  echo "APP_JWT_PUBLIC_KEY=$JWT_PUB"
+  echo "APP_BANK_CLIENT_PRIVATE_KEY=$CLIENT_PRIV"
+  echo "APP_BANK_WEBHOOK_SECRET=$WEBHOOK_SECRET"
+  echo "APP_MERCHANT_API_KEY_SHA256=$MERCHANT_KEY_SHA256"
+  echo "APP_CRON_TOKEN=$CRON_TOKEN"
+}
+bank() {
+  echo "$stamp"
+  echo "BANK_TOKEN_PRIVATE_KEY=$BANKTOKEN_PRIV"
+  echo "BANK_TOKEN_PUBLIC_KEY=$BANKTOKEN_PUB"
+  echo "BANK_CLIENT_WALLET_PUBLIC_KEY=$CLIENT_PUB"
+  echo "BANK_WEBHOOK_SECRET=$WEBHOOK_SECRET"
+}
+shop() {
+  echo "$stamp"
+  echo "SHOP_MERCHANT_API_KEY=$MERCHANT_KEY"
+}
+
+if [ $# -ge 1 ]; then
+  for s in wallet bank shop; do
+    "$s" > "$1/$s.properties.tmp" && mv "$1/$s.properties.tmp" "$1/$s.properties"
+  done
+else
+  for s in wallet bank shop; do echo "### $s"; "$s"; echo; done
+fi

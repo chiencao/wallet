@@ -1,16 +1,18 @@
 # nexxo-fp: efb20d05
-# Render blueprint (free plan, Docker). Create via Render dashboard → New → Blueprint → this repo.
-# Secrets are NOT in this file (sync: false = you paste them in the dashboard). See docs/deploy.md.
+# Render blueprint (free plan, Docker): three separate web services, as three companies would deploy them.
+# Create via Render dashboard → New → Blueprint → this repo. Secrets and URLs are NOT in this file (sync: false = you
+# paste them in the dashboard). Step by step: docs/deploy.md. Render sets PORT; each app listens on it.
 services:
   - type: web
-    name: wallet-platform
+    name: nexxo-wallet
     runtime: docker
     plan: free
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./docker/wallet.Dockerfile
+    dockerContext: .
     healthCheckPath: /actuator/health/readiness
     autoDeploy: true
     envVars:
-      # Neon Postgres (docs/deploy.md step 2). Example: jdbc:postgresql://ep-xxx.aws.neon.tech/neondb?sslmode=require
+      # Neon: the wallet database and its own login (docs/deploy.md step 2)
       - key: DB_URL
         sync: false
       - key: DB_USERNAME
@@ -19,32 +21,24 @@ services:
         sync: false
       - key: DB_POOL_SIZE
         value: "3"
-      # Public URL of this service, e.g. https://wallet-platform.onrender.com (links, redirects, checkout URLs)
-      - key: APP_BASE_URL
+      - key: APP_BASE_URL            # this service, e.g. https://nexxo-wallet.onrender.com
         sync: false
-      # Modules call each other over HTTP inside the same container
-      - key: APP_INTERNAL_BASE_URL
-        value: http://localhost:10000
-      - key: PORT
-        value: "10000"
-      - key: SERVER_PORT
-        value: "10000"
-      # Output of: bash docker/gen-secrets.sh  (paste each line's value)
+      - key: APP_BANK_API_URL        # the bank service, e.g. https://nexxo-bank.onrender.com
+        sync: false
+      - key: APP_BANK_PUBLIC_URL     # same as APP_BANK_API_URL ("Top up at bank" links)
+        sync: false
+      - key: APP_SHOP_RETURN_URL_PREFIX  # the shop service + "/", e.g. https://nexxo-shop.onrender.com/
+        sync: false
+      # The "### wallet" lines of: bash docker/gen-secrets.sh
       - key: APP_JWT_PRIVATE_KEY
         sync: false
       - key: APP_JWT_PUBLIC_KEY
         sync: false
       - key: APP_BANK_CLIENT_PRIVATE_KEY
         sync: false
-      - key: APP_BANK_CLIENT_PUBLIC_KEY
-        sync: false
-      - key: APP_BANK_SIM_PRIVATE_KEY
-        sync: false
-      - key: APP_BANK_SIM_PUBLIC_KEY
-        sync: false
       - key: APP_BANK_WEBHOOK_SECRET
         sync: false
-      - key: APP_SHOP_MERCHANT_API_KEY
+      - key: APP_MERCHANT_API_KEY_SHA256
         sync: false
       - key: APP_CRON_TOKEN
         sync: false
@@ -56,4 +50,62 @@ services:
       - key: APP_ADMIN_ALERT_EMAIL
         sync: false
       - key: APP_ALERT_FROM_EMAIL
+        sync: false
+
+  - type: web
+    name: nexxo-bank
+    runtime: docker
+    plan: free
+    dockerfilePath: ./docker/bank.Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health/readiness
+    autoDeploy: true
+    envVars:
+      # Neon: the bank database and its own login
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: BANK_BASE_URL           # this service, e.g. https://nexxo-bank.onrender.com
+        sync: false
+      - key: BANK_WALLET_WEBHOOK_URL # the wallet service + /api/webhooks/bank
+        sync: false
+      # The "### bank" lines of: bash docker/gen-secrets.sh
+      - key: BANK_TOKEN_PRIVATE_KEY
+        sync: false
+      - key: BANK_TOKEN_PUBLIC_KEY
+        sync: false
+      - key: BANK_CLIENT_WALLET_PUBLIC_KEY
+        sync: false
+      - key: BANK_WEBHOOK_SECRET
+        sync: false
+
+  - type: web
+    name: nexxo-shop
+    runtime: docker
+    plan: free
+    dockerfilePath: ./docker/shop.Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health/readiness
+    autoDeploy: true
+    envVars:
+      # Neon: the shop database and its own login
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: SHOP_BASE_URL           # this service, e.g. https://nexxo-shop.onrender.com
+        sync: false
+      - key: SHOP_WALLET_API_URL     # the wallet service, e.g. https://nexxo-wallet.onrender.com
+        sync: false
+      # The "### shop" line of: bash docker/gen-secrets.sh
+      - key: SHOP_MERCHANT_API_KEY
         sync: false

@@ -1,12 +1,12 @@
 <!-- nexxo-fp: 5fafedcf -->
 # End-to-end tests (Playwright)
 
-Browser tests of the demo use cases of `docs/design.md` §9, run against the real stack (app, Postgres, Mailpit)
+Browser tests of the demo use cases of `docs/design.md` §9, run against the real stack (wallet, bank and shop containers, Postgres, Mailpit)
 started by Docker Compose. Only Docker is needed on the host.
 
 ## Run
 
-From the repository root, one command (builds the app, waits for it to be healthy, runs the suite, returns its exit code):
+From the repository root, one command (builds the three apps, waits for them to be healthy, runs the suite, returns its exit code):
 
 ```bash
 docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e
@@ -14,9 +14,9 @@ docker compose --profile e2e down -v      # afterwards: remove containers and th
 ```
 
 `--attach e2e` matters: without it `--abort-on-container-exit` stops everything as soon as the one-shot `secrets`
-container finishes (exit 0), before the app has even started.
+container finishes (exit 0), before the apps have even started.
 
-Next to a running dev stack (ports 8080/8025/5432 already taken), use the script: it runs in its own compose
+Next to a running dev stack (ports 8080/8090/8070/8025/5432 already taken), use the script: it runs in its own compose
 project `wallet-e2e` with no published host ports (`e2e/docker-compose.override-local.yml`) and removes it afterwards:
 
 ```bash
@@ -27,22 +27,24 @@ e2e/run.sh --keep   # keep the database volume, to check a second run on a persi
 Report: `e2e/playwright-report/index.html` (traces and screenshots of failures in `e2e/test-results/`).
 CI: `.github/workflows/e2e.yml` runs the same command on every push and pull request to `main`.
 
-Against an app already running on http://localhost:8080 (e.g. `docker compose up`), with Node 22 on the host:
+Against the systems already running on http://localhost:8080 / 8090 / 8070 (e.g. `docker compose up`), with Node 22 on the host:
 `cd e2e && npm ci && npx playwright install chromium && npx playwright test` (no proxy is started then).
 
-## How the browser reaches the app: the localhost proxy
+## How the browser reaches the three systems: the localhost proxy
 
-The app builds absolute URLs from `APP_BASE_URL=http://localhost:8080` (shop → wallet pay page → back to the
-shop), so the browser must use exactly `http://localhost:8080`. Inside the `e2e` container "localhost" is the
-container itself, and the app's compose host name `app` cannot be used either: Chrome forces HTTPS for any host
-named `app` (`.app` is an HSTS-preloaded top-level domain). `localhost` is also a secure context, which the SPA
+The systems build absolute URLs from their public base URLs (shop :8070 → wallet pay page :8080 → back to the
+shop), so the browser must use exactly `http://localhost:8080`, `:8090` and `:8070`. Inside the `e2e` container "localhost" is the
+container itself, and the compose host names would give the wrong origins (and Chrome forces HTTPS for a host named `app`,
+`.app` being an HSTS-preloaded top-level domain). `localhost` is also a secure context, which the SPA
 needs for `crypto.randomUUID` (Idempotency-Key).
 
 So `global-setup.ts` starts a tiny TCP proxy (`support/proxy.ts`, Node `net`) inside the test container, from
-`PROXY_TARGETS=8080=app:8080,8025=mailpit:8025` (set in `docker-compose.yml`):
+`PROXY_TARGETS=8080=wallet:8080,8090=bank:8090,8070=shop:8070,8025=mailpit:8025` (set in `docker-compose.yml`):
 
 ```
-browser → localhost:8080 → proxy → app:8080        (wallet, bank, shop)
+browser → localhost:8080 → proxy → wallet:8080
+browser → localhost:8090 → proxy → bank:8090
+browser → localhost:8070 → proxy → shop:8070
 tests   → localhost:8025 → proxy → mailpit:8025    (Mailpit API: alert emails)
 ```
 

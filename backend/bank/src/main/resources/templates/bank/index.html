@@ -1,0 +1,75 @@
+<!-- nexxo-fp: 357753ae -->
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Bank</title>
+  <link rel="stylesheet" th:href="@{/css/bank.css}">
+</head>
+<body>
+<main class="page">
+  <h1>Demo Bank</h1>
+  <p class="muted">A simulated bank. Send money to a wallet's virtual account; the bank tells the wallet with a
+    signed webhook.</p>
+
+  <div class="notice ok" th:if="${created}">
+    Transfer <code th:text="${created}">BNK-…</code> created. The wallet is being notified.
+  </div>
+  <div class="notice ok" th:if="${resent}">
+    Webhook for <code th:text="${resent}">BNK-…</code> is being sent again.
+  </div>
+  <div class="notice error" th:if="${errorMessage}" th:text="${errorMessage}">Error</div>
+
+  <form method="post" th:action="@{/topups}">
+    <div class="field">
+      <label for="va">Virtual account</label>
+      <input id="va" name="va" inputmode="numeric" autocomplete="off" required pattern="\d{6,20}"
+             th:value="${va}" placeholder="9704000000000001">
+    </div>
+    <div class="field">
+      <label for="amount">Amount (USD)</label>
+      <input id="amount" name="amount" inputmode="decimal" autocomplete="off" required placeholder="50.00">
+    </div>
+    <details class="field">
+      <summary>Simulate problems</summary>
+      <p>
+        <label><input type="radio" name="chaos" value="NONE" checked style="width:auto"> None</label>
+        <label><input type="radio" name="chaos" value="DROP" style="width:auto"> Don't send webhook</label>
+        <label><input type="radio" name="chaos" value="DUPLICATE" style="width:auto"> Send webhook twice</label>
+      </p>
+    </details>
+    <button type="submit">Top up</button>
+  </form>
+
+  <h2>Last transfers</h2>
+  <p class="muted">After each top-up the bank's server calls the wallet's server (not your browser):
+    <code>POST <span th:text="${walletWebhookUrl}">http://wallet:8080/api/webhooks/bank</span></code>, signed with
+    HMAC-SHA256 in the <code>Bank-Signature</code> header. The last column shows what the wallet answered.</p>
+  <p class="muted" th:if="${#lists.isEmpty(transfers)}">No transfers yet.</p>
+  <table th:unless="${#lists.isEmpty(transfers)}">
+    <thead>
+    <tr><th>Reference</th><th>Virtual account</th><th>Amount</th><th>Time</th><th>Simulated problem</th>
+      <th>Webhook</th><th>Wallet answered</th><th></th></tr>
+    </thead>
+    <tbody>
+    <tr th:each="t : ${transfers}">
+      <td><code th:text="${t.reference}">BNK-…</code></td>
+      <td th:text="${t.vaNumber}">9704…</td>
+      <td th:text="${t.amount}">$50.00</td>
+      <td th:text="${t.createdAt}">time</td>
+      <td th:text="${t.chaos}">NONE</td>
+      <td th:text="${t.webhookStatus + ' (' + t.webhookAttempts + ' attempts)'}">DELIVERED</td>
+      <td><code th:text="${t.walletAnswer}">HTTP 200 CREDITED</code></td>
+      <td>
+        <form method="post" th:action="@{/topups/{ref}/resend-webhook(ref=${t.reference})}">
+          <button type="submit">Resend webhook</button>
+        </form>
+      </td>
+    </tr>
+    </tbody>
+  </table>
+  <p class="muted">Refresh the page to see webhook delivery status.</p>
+</main>
+</body>
+</html>

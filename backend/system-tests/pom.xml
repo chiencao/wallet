@@ -1,0 +1,63 @@
+<!-- nexxo-fp: 80831698 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<!--
+	  Tests only. Boots the three apps in one JVM, each with its own Spring context, port, database, database user and
+	  secrets, and checks the flows between them over real HTTP: bank webhook to the wallet (HMAC), wallet to the bank
+	  API (OAuth2 private_key_jwt), shop to the wallet merchant API (API key).
+	-->
+	<parent>
+		<groupId>demo.systems</groupId>
+		<artifactId>demo-systems</artifactId>
+		<version>0.0.1-SNAPSHOT</version>
+	</parent>
+	<artifactId>system-tests</artifactId>
+	<name>system-tests</name>
+	<description>Cross-system tests: wallet + bank + shop over HTTP</description>
+	<properties>
+		<maven.deploy.skip>true</maven.deploy.skip>
+	</properties>
+	<dependencies>
+		<dependency>
+			<groupId>demo.systems</groupId>
+			<artifactId>wallet</artifactId>
+			<version>${project.version}</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>demo.systems</groupId>
+			<artifactId>wallet</artifactId>
+			<version>${project.version}</version>
+			<type>test-jar</type>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>demo.systems</groupId>
+			<artifactId>bank</artifactId>
+			<version>${project.version}</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>demo.systems</groupId>
+			<artifactId>shop</artifactId>
+			<version>${project.version}</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-postgresql</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+</project>

@@ -56,4 +56,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t wallet-platform:ci .
+      - run: docker build -f docker/wallet.Dockerfile -t wallet:ci .
+      - run: docker build -f docker/bank.Dockerfile -t bank:ci .
+      - run: docker build -f docker/shop.Dockerfile -t shop:ci .

@@ -3,7 +3,7 @@
 **/target/
 **/node_modules/
 **/dist/
-backend/src/main/resources/static/wallet/
+backend/wallet/src/main/resources/static/wallet/
 
 # Local secrets and env
 .env

@@ -1,34 +1,43 @@
 # nexxo-fp: 36795398
-# One command: docker compose up --build   → http://localhost:8080 (portal: Bank, Shop, Wallet)
-# Emails (reconciliation alerts): http://localhost:8025
-# Two instances behind nginx (job runs once): docker compose --profile ha up --build → http://localhost:8088
+# Three separate systems, one command: docker compose up --build
+#   Wallet  http://localhost:8080   (users + admin)
+#   Bank    http://localhost:8090   (top up a wallet's virtual account)
+#   Shop    http://localhost:8070   (checkout paid with the wallet)
+#   Emails  http://localhost:8025   (reconciliation alerts, Mailpit)
+# Each system is its own container, image, database login and secrets volume. They reach each other only over the
+# Docker networks below, as other companies would over the internet: wallet<->bank and wallet<->shop. The bank and
+# the shop share no network at all.
+# Two wallet instances behind nginx (the daily job runs once): docker compose --profile ha up --build → :8088
 name: wallet-platform
 
 services:
-  secrets: # one-shot: generates dev keys/secrets into a volume the first time
+  secrets: # one-shot: generates dev keys/secrets the first time, one volume per system
     image: alpine:3.22
     volumes:
-      - app-secrets:/run/app-secrets
+      - wallet-secrets:/out/wallet
+      - bank-secrets:/out/bank
+      - shop-secrets:/out/shop
       - ./docker/gen-secrets.sh:/gen-secrets.sh:ro
     command: >
-      sh -c "[ -s /run/app-secrets/app.properties ] && echo 'secrets exist' && exit 0;
-             apk add --no-cache openssl bash >/dev/null &&
-             bash /gen-secrets.sh > /run/app-secrets/app.properties.tmp &&
-             mv /run/app-secrets/app.properties.tmp /run/app-secrets/app.properties &&
-             chmod 444 /run/app-secrets/app.properties && echo 'secrets generated'"
+      sh -c "[ -s /out/wallet/wallet.properties ] && [ -s /out/bank/bank.properties ] && [ -s /out/shop/shop.properties ] &&
+             echo 'secrets exist' && exit 0;
+             apk add --no-cache openssl bash >/dev/null && mkdir -p /tmp/s && bash /gen-secrets.sh /tmp/s &&
+             for s in wallet bank shop; do cp /tmp/s/$$s.properties /out/$$s/ && chmod 444 /out/$$s/$$s.properties; done &&
+             echo 'secrets generated'"
 
-  postgres:
+  postgres: # one server, three databases; each login can open only its own (docker/postgres-init.sql)
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: wallet
-      POSTGRES_USER: wallet
-      POSTGRES_PASSWORD: wallet
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pg-systems:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [wallet-internal, bank-internal, shop-internal]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wallet -d wallet"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -37,10 +46,13 @@ services:
     image: axllent/mailpit:latest
     ports:
       - "8025:8025"
+    networks: [wallet-internal]
 
-  app: &app
-    build: .
-    image: wallet-platform:local
+  wallet: &wallet
+    build:
+      context: .
+      dockerfile: docker/wallet.Dockerfile
+    image: wallet:local
     depends_on:
       secrets:
         condition: service_completed_successfully
@@ -48,23 +60,85 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_started
-    environment: &app-env
+    environment:
       DB_URL: jdbc:postgresql://postgres:5432/wallet
       DB_USERNAME: wallet
       DB_PASSWORD: wallet
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       APP_BASE_URL: http://localhost:8080
-      APP_INTERNAL_BASE_URL: http://localhost:8080
+      APP_BANK_API_URL: http://bank:8090          # server to server, over the wallet-bank network
+      APP_BANK_PUBLIC_URL: http://localhost:8090  # "Top up at bank" links in the browser
+      APP_SHOP_RETURN_URL_PREFIX: http://localhost:8070/
       APP_COOKIE_SECURE: "false" # plain http on localhost; production (https) keeps the default true
       APP_ALERTS_PROVIDER: smtp
-      SECRETS_FILE: /run/app-secrets/app.properties
+      SECRETS_FILE: /run/secrets/wallet.properties
     volumes:
-      - app-secrets:/run/app-secrets:ro
+      - wallet-secrets:/run/secrets:ro
     ports:
       - "8080:8080"
+    networks: [wallet-internal, wallet-bank, wallet-shop]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  bank:
+    build:
+      context: .
+      dockerfile: docker/bank.Dockerfile
+    image: bank:local
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/bank
+      DB_USERNAME: bank
+      DB_PASSWORD: bank
+      BANK_BASE_URL: http://localhost:8090
+      BANK_INTERNAL_BASE_URL: http://bank:8090    # the token audience the wallet uses
+      BANK_WALLET_WEBHOOK_URL: http://wallet:8080/api/webhooks/bank
+      SECRETS_FILE: /run/secrets/bank.properties
+    volumes:
+      - bank-secrets:/run/secrets:ro
+    ports:
+      - "8090:8090"
+    networks: [bank-internal, wallet-bank]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  shop:
+    build:
+      context: .
+      dockerfile: docker/shop.Dockerfile
+    image: shop:local
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/shop
+      DB_USERNAME: shop
+      DB_PASSWORD: shop
+      SHOP_BASE_URL: http://localhost:8070
+      SHOP_WALLET_API_URL: http://wallet:8080     # merchant API, over the wallet-shop network
+      SECRETS_FILE: /run/secrets/shop.properties
+    volumes:
+      - shop-secrets:/run/secrets:ro
+    ports:
+      - "8070:8070"
+    networks: [shop-internal, wallet-shop]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8070/actuator/health/readiness || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -75,22 +149,27 @@ services:
     image: mcr.microsoft.com/playwright:v1.66.0-noble
     profiles: ["e2e"]
     depends_on:
-      app:
+      wallet:
+        condition: service_healthy
+      bank:
+        condition: service_healthy
+      shop:
         condition: service_healthy
       mailpit:
         condition: service_started
     working_dir: /e2e
     environment:
       CI: ${CI:-}
-      # global-setup.ts proxies localhost:8080 -> app:8080 and localhost:8025 -> mailpit:8025 (see e2e/README.md)
-      PROXY_TARGETS: 8080=app:8080,8025=mailpit:8025
+      # global-setup.ts proxies the browser's localhost ports to the containers (see e2e/README.md)
+      PROXY_TARGETS: 8080=wallet:8080,8090=bank:8090,8070=shop:8070,8025=mailpit:8025
     volumes:
       - ./e2e:/e2e
       - /e2e/node_modules # container-only deps (never written to the host folder)
+    networks: [wallet-internal, wallet-bank, wallet-shop]
     command: ["sh", "-c", "npm ci --no-audit --no-fund && npx playwright test"]
 
-  app2:
-    <<: *app
+  wallet2:
+    <<: *wallet
     profiles: ["ha"]
     ports: []
 
@@ -98,15 +177,25 @@ services:
     image: nginx:alpine
     profiles: ["ha"]
     depends_on:
-      app:
+      wallet:
         condition: service_healthy
-      app2:
+      wallet2:
         condition: service_healthy
     volumes:
       - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
       - "8088:80"
+    networks: [wallet-internal]
+
+networks:
+  wallet-internal: # wallet, its database, its mail server
+  bank-internal:   # bank and its database
+  shop-internal:   # shop and its database
+  wallet-bank:     # bank webhook -> wallet; wallet -> bank OAuth + statement API
+  wallet-shop:     # shop -> wallet merchant API
 
 volumes:
-  pgdata:
-  app-secrets:
+  pg-systems:
+  wallet-secrets:
+  bank-secrets:
+  shop-secrets:

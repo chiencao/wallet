@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, newIdempotencyKey } from '../api/client'
-import { keys, useWallet } from '../api/queries'
+import { keys, useBankTopUpUrl, useWallet } from '../api/queries'
 import type { Recipient, TransactionItem, TransferResponse } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { Alert, Button, ButtonLink, Card, DL, Field, Mono, PageHeader } from '../components/ui'
@@ -57,6 +57,7 @@ export function Send() {
   const { me } = useAuth()
   const queryClient = useQueryClient()
   const wallet = useWallet()
+  const topUpUrl = useBankTopUpUrl(wallet.data?.vaNumber)
 
   const [step, setStep] = useState<'form' | 'review' | 'receipt'>('form')
   const [email, setEmail] = useState('')
@@ -233,7 +234,7 @@ export function Send() {
                   {slugOf(err) === 'insufficient-funds' && wallet.data && (
                     <p className="mt-1">
                       Your balance is {formatUsd(wallet.data.balanceMinor)}.{' '}
-                      <a className="font-semibold underline" href={`/bank?va=${encodeURIComponent(wallet.data.vaNumber)}`}>
+                      <a className="font-semibold underline" href={topUpUrl}>
                         Top up at bank
                       </a>
                     </p>
