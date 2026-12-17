@@ -22,7 +22,7 @@ public class ShopController {
   /** Display rows: amounts already formatted (Money.formatUsd, no floating point). */
   public record LineView(String sku, String name, int quantity, String unitPrice, String lineTotal) {}
 
-  public record OrderView(String orderRef, String total, String status, String createdAt) {}
+  public record OrderView(String orderRef, String total, String status, String createdAt, String paidAt) {}
 
   private final ShopService shop;
 
@@ -63,13 +63,17 @@ public class ShopController {
         .toList();
     model.addAttribute("lines", lines);
     model.addAttribute("total", Money.formatUsd(ShopService.total(cart)));
-    model.addAttribute("orders", shop.recentOrders().stream().map(ShopController::view).toList());
+    model.addAttribute("orders", shop.recentPaidOrders().stream().map(ShopController::view).toList());
     model.addAttribute("error", error);
     return "shop/index";
   }
 
   private static OrderView view(Order o) {
-    return new OrderView(o.orderRef(), Money.formatUsd(o.totalMinor()), o.status(),
-        o.createdAt().toString().substring(0, 16).replace('T', ' ') + " UTC");
+    return new OrderView(o.orderRef(), Money.formatUsd(o.totalMinor()), o.status(), minutes(o.createdAt()),
+        o.paidAt() == null ? null : minutes(o.paidAt()));
+  }
+
+  private static String minutes(java.time.Instant t) {
+    return t.toString().substring(0, 16).replace('T', ' ') + " UTC";
   }
 }

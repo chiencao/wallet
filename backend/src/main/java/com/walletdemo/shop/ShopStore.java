@@ -70,9 +70,14 @@ public class ShopStore {
         .param("id", id).query(ORDER).optional();
   }
 
-  /** PENDING → PAID once (repeat visits to the return page change nothing). */
+  /**
+   * PENDING or EXPIRED → PAID once (repeat visits to the return page change nothing). EXPIRED is accepted because the
+   * wallet is the source of truth: a payment confirmed just before the shop gave up on the order still counts.
+   */
   public void markPaid(UUID orderId, Instant now) {
-    jdbc.sql("UPDATE shop.orders SET status = 'PAID', paid_at = :now WHERE id = :id AND status = 'PENDING'")
+    jdbc.sql("""
+            UPDATE shop.orders SET status = 'PAID', paid_at = :now
+            WHERE id = :id AND status IN ('PENDING', 'EXPIRED')""")
         .param("id", orderId).param("now", Timestamp.from(now)).update();
   }
 
@@ -81,8 +86,15 @@ public class ShopStore {
         .param("id", orderId).update();
   }
 
-  public List<Order> recent(int limit) {
-    return jdbc.sql("SELECT " + ORDER_COLUMNS + " FROM shop.orders ORDER BY created_at DESC, id LIMIT :n")
+  /** Checkouts nobody finished: PENDING orders created before {@code cutoff} become EXPIRED. */
+  public int expirePendingCreatedBefore(Instant cutoff) {
+    return jdbc.sql("UPDATE shop.orders SET status = 'EXPIRED' WHERE status = 'PENDING' AND created_at < :cutoff")
+        .param("cutoff", Timestamp.from(cutoff)).update();
+  }
+
+  public List<Order> recentPaid(int limit) {
+    return jdbc.sql("SELECT " + ORDER_COLUMNS
+            + " FROM shop.orders WHERE status = 'PAID' ORDER BY paid_at DESC, id LIMIT :n")
         .param("n", limit).query(ORDER).list();
   }
 }

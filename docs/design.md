@@ -256,7 +256,10 @@ Collapsed "Simulate problems": radio None / Don't send webhook / Send webhook tw
 status and a *Resend webhook* button.
 
 **Shop `/shop`:** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet*. Return page: "Order paid ✓" or
-"Payment not completed".
+"Payment not completed". *Recent orders* lists paid orders only: each click on *Pay with Wallet* opens a PENDING order,
+and a failed or cancelled payment leaves it open (the customer may top up and pay the same link). PENDING orders older
+than 20 minutes (payment link TTL 15 min + margin) become EXPIRED when the shop page loads; the return page still turns
+an EXPIRED order PAID if the wallet says the payment succeeded.
 
 **Wallet user `/wallet`:** Sign in / Sign up → Dashboard (balance, VA number, *Top up at bank* → `/bank?va=…`, *Send*,
 recent activity) → Send (email shows name → amount → memo → Review → Confirm → Receipt) → Activity → Transaction detail

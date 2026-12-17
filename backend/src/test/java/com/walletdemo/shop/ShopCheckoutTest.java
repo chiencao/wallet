@@ -111,6 +111,57 @@ class ShopCheckoutTest {
     mvc.perform(get("/shop")).andExpect(content().string(Matchers.containsString("PAID")));
   }
 
+  UUID checkout() throws Exception {
+    String location = shopMvc.perform(post("/shop/checkout")).andReturn().getResponse().getRedirectedUrl();
+    return UUID.fromString(location.substring(location.lastIndexOf('/') + 1));
+  }
+
+  String orderRef(UUID paymentId) {
+    return jdbc.sql("SELECT order_ref FROM shop.orders WHERE wallet_payment_id = :p").param("p", paymentId)
+        .query(String.class).single();
+  }
+
+  void backdateOrder(UUID paymentId, int minutes) {
+    jdbc.sql("UPDATE shop.orders SET created_at = created_at - make_interval(mins => :m) WHERE wallet_payment_id = :p")
+        .param("m", minutes).param("p", paymentId).update();
+  }
+
+  @Test
+  void failedPaymentDoesNotShowUpInRecentOrders() throws Exception {
+    UUID paymentId = checkout();
+    TestUser broke = data.user(); // no money: confirm fails with insufficient funds, the payment stays open
+    mvc.perform(post("/api/payments/{id}/confirm", paymentId).cookie(data.accessCookie(broke)).with(csrf()))
+        .andExpect(status().isUnprocessableEntity());
+
+    mvc.perform(get("/shop"))
+        .andExpect(status().isOk())
+        .andExpect(content().string(Matchers.not(Matchers.containsString(orderRef(paymentId)))));
+    assertThat(orderStatus(paymentId)).isEqualTo("PENDING"); // still payable: top up and come back
+
+    // Never paid within the payment window: the shop closes the order.
+    backdateOrder(paymentId, 21);
+    mvc.perform(get("/shop")).andExpect(status().isOk());
+    assertThat(orderStatus(paymentId)).isEqualTo("EXPIRED");
+  }
+
+  @Test
+  void paymentConfirmedJustBeforeTheShopGaveUpStillMarksTheOrderPaid() throws Exception {
+    UUID paymentId = checkout();
+    TestUser alice = data.user();
+    data.fund(alice, 10_000);
+    mvc.perform(post("/api/payments/{id}/confirm", paymentId).cookie(data.accessCookie(alice)).with(csrf()))
+        .andExpect(status().isOk());
+
+    backdateOrder(paymentId, 21); // customer lingered before the redirect; the sweep runs first
+    mvc.perform(get("/shop")).andExpect(status().isOk());
+    assertThat(orderStatus(paymentId)).isEqualTo("EXPIRED");
+
+    shopMvc.perform(get("/shop/return").param("paymentId", paymentId.toString()))
+        .andExpect(model().attribute("state", "PAID"));
+    assertThat(orderStatus(paymentId)).isEqualTo("PAID");
+    mvc.perform(get("/shop")).andExpect(content().string(Matchers.containsString(orderRef(paymentId))));
+  }
+
   @Test
   void returnPageDoesNotTrustUnknownPaymentIds() throws Exception {
     mvc.perform(get("/shop/return").param("paymentId", UUID.randomUUID().toString()))

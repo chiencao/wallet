@@ -8,6 +8,7 @@ import com.walletdemo.shop.WalletMerchantClient.CreateIntentRequest;
 import com.walletdemo.shop.WalletMerchantClient.IntentStatus;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,6 +27,13 @@ public class ShopService {
 
   private static final String REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   private static final SecureRandom RANDOM = new SecureRandom();
+
+  /**
+   * After this, an unpaid order is closed as EXPIRED. The wallet's payment link lives 15 minutes from its creation
+   * (just after the order's); the extra 5 minutes is a margin. A payment the wallet confirmed anyway still turns the
+   * order PAID on the return page, which always asks the wallet.
+   */
+  static final Duration PAYMENT_WINDOW = Duration.ofMinutes(20);
 
   private final ShopStore store;
   private final WalletMerchantClient wallet;
@@ -51,8 +59,14 @@ public class ShopService {
     return total;
   }
 
-  public List<Order> recentOrders() {
-    return store.recent(5);
+  /**
+   * The shop page lists paid orders only: an unfinished checkout (customer cancelled, or not enough money and never
+   * came back) is not an order the customer placed. Unfinished checkouts older than the payment window are closed as
+   * EXPIRED here, so the table does not fill with stale PENDING rows.
+   */
+  public List<Order> recentPaidOrders() {
+    store.expirePendingCreatedBefore(clock.instant().minus(PAYMENT_WINDOW));
+    return store.recentPaid(5);
   }
 
   /**

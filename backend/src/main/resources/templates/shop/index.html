@@ -37,15 +37,15 @@
   </form>
 
   <h2>Recent orders</h2>
-  <p class="muted" th:if="${#lists.isEmpty(orders)}">No orders yet.</p>
-  <table th:unless="${#lists.isEmpty(orders)}">
-    <thead><tr><th>Order</th><th class="num">Total</th><th>Status</th><th>Created</th></tr></thead>
+  <p class="muted" th:if="${#lists.isEmpty(orders)}">No paid orders yet.</p>
+  <table th:unless="${#lists.isEmpty(orders)}" id="recent-orders">
+    <thead><tr><th>Order</th><th class="num">Total</th><th>Status</th><th>Paid</th></tr></thead>
     <tbody>
       <tr th:each="o : ${orders}">
         <td th:text="${o.orderRef}">GH-XXXX</td>
         <td class="num" th:text="${o.total}">$98.00</td>
         <td><span class="status" th:classappend="${#strings.toLowerCase(o.status)}" th:text="${o.status}">PAID</span></td>
-        <td class="muted" th:text="${o.createdAt}">2026-12-17 10:00 UTC</td>
+        <td class="muted" th:text="${o.paidAt}">2026-12-17 10:00 UTC</td>
       </tr>
     </tbody>
   </table>
