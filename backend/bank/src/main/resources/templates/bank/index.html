@@ -13,6 +13,17 @@
   <p class="muted">A simulated bank. Send money to a wallet's virtual account; the bank tells the wallet with a
     signed webhook.</p>
 
+  <form method="post" th:action="@{/customer}" class="signed-in" aria-label="Choose a demo bank customer">
+    <label for="customer">Signed in as</label>
+    <select id="customer" name="id">
+      <option value="" th:selected="${customer == null}">Guest (no account)</option>
+      <option th:each="c : ${customers}" th:value="${c.id}" th:text="${c.name}"
+              th:selected="${customer != null and customer.id == c.id}">Alice Nguyen</option>
+    </select>
+    <button type="submit">Switch</button>
+    <span class="muted">Demo only: picks a bank customer instead of a login.</span>
+  </form>
+
   <div class="notice ok" th:if="${created}">
     Transfer <code th:text="${created}">BNK-…</code> created. The wallet is being notified.
   </div>
@@ -24,6 +35,8 @@
   <form method="post" th:action="@{/topups}">
     <div class="field">
       <label for="va">Virtual account</label>
+      <p class="muted" th:if="${customer != null and customer.walletVa != null}">
+        Saved payee: <span th:text="${'the wallet of ' + customer.name}">the wallet of Alice Nguyen</span></p>
       <input id="va" name="va" inputmode="numeric" autocomplete="off" required pattern="\d{6,20}"
              th:value="${va}" placeholder="9704000000000001">
     </div>
@@ -42,7 +55,7 @@
     <button type="submit">Top up</button>
   </form>
 
-  <h2>Last transfers</h2>
+  <h2 th:text="${customer == null ? 'Last guest transfers' : 'Your last transfers'}">Last transfers</h2>
   <p class="muted">After each top-up the bank's server calls the wallet's server (not your browser):
     <code>POST <span th:text="${walletWebhookUrl}">http://wallet:8080/api/webhooks/bank</span></code>, signed with
     HMAC-SHA256 in the <code>Bank-Signature</code> header. The last column shows what the wallet answered.</p>

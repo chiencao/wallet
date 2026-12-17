@@ -32,25 +32,44 @@ public class ShopController {
   /** HttpOnly cookie with the checkout's OAuth state, sent only to /return. */
   public static final String CHECKOUT_COOKIE = "gadgethub_checkout";
 
+  /** Which demo customer this browser shops as (no login: a simulator). Own name: cookies on localhost ignore ports. */
+  public static final String CUSTOMER_COOKIE = "SHOP-CUSTOMER";
+
   private final ShopService shop;
+  private final ShopCustomers customers;
   private final String walletUrl;
   private final boolean secureCookies;
 
-  public ShopController(ShopService shop, ShopProperties props) {
+  public ShopController(ShopService shop, ShopCustomers customers, ShopProperties props) {
     this.shop = shop;
+    this.customers = customers;
     this.walletUrl = props.walletPublicUrl();
     this.secureCookies = props.baseUrl().startsWith("https://");
   }
 
   @GetMapping("/")
-  public String index(Model model) {
-    return renderIndex(model, null);
+  public String index(@CookieValue(name = CUSTOMER_COOKIE, required = false) String customerId, Model model) {
+    return renderIndex(model, customerId, null);
+  }
+
+  /** "Shopping as": remembers the chosen demo customer (empty = Guest) in a cookie. */
+  @PostMapping("/customer")
+  public String switchCustomer(@RequestParam(defaultValue = "") String id, HttpServletResponse response) {
+    String value = customers.find(id).map(c -> Integer.toString(c.id())).orElse("");
+    response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(CUSTOMER_COOKIE, value).httpOnly(true)
+        .secure(secureCookies).sameSite("Lax").path("/").maxAge(value.isEmpty() ? Duration.ZERO : Duration.ofDays(30))
+        .build().toString());
+    return "redirect:/";
   }
 
   @PostMapping("/checkout")
-  public String checkout(Model model, HttpServletResponse response) {
+  public String checkout(@CookieValue(name = CUSTOMER_COOKIE, required = false) String customerId, Model model,
+      HttpServletResponse response) {
     try {
-      var started = shop.checkout();
+      var customer = customers.find(customerId);
+      // The customer's email goes to the wallet only as a hint for its sign-in page (OIDC login_hint).
+      var started = shop.checkout(customer.map(ShopCustomers.Customer::id).orElse(null),
+          customer.map(ShopCustomers.Customer::email).orElse(null));
       // The browser that checked out keeps the state: only that browser's return is redeemed (RFC 9700 §4.7).
       response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(CHECKOUT_COOKIE, started.state())
           .httpOnly(true).secure(secureCookies).sameSite("Lax").path("/return").maxAge(Duration.ofMinutes(30))
@@ -58,7 +77,7 @@ public class ShopController {
       return "redirect:" + started.walletUrl();
     } catch (WalletMerchantClient.WalletUnavailableException e) {
       log.warn("Checkout failed: wallet merchant API unavailable", e);
-      return renderIndex(model, "We could not reach the wallet to start your payment. Please try again in a moment.");
+      return renderIndex(model, customerId, "We could not reach the wallet to start your payment. Please try again in a moment.");
     }
   }
 
@@ -76,7 +95,10 @@ public class ShopController {
     return "shop/return";
   }
 
-  private String renderIndex(Model model, String error) {
+  private String renderIndex(Model model, String customerCookie, String error) {
+    var customer = customers.find(customerCookie);
+    model.addAttribute("customers", customers.all());
+    model.addAttribute("customer", customer.orElse(null));
     var cart = shop.cart();
     List<LineView> lines = cart.stream()
         .map(l -> new LineView(l.sku(), l.name(), l.quantity(), Money.formatUsd(l.unitPriceMinor()),
@@ -84,7 +106,7 @@ public class ShopController {
         .toList();
     model.addAttribute("lines", lines);
     model.addAttribute("total", Money.formatUsd(ShopService.total(cart)));
-    model.addAttribute("orders", shop.recentPaidOrders().stream().map(ShopController::view).toList());
+    model.addAttribute("orders", shop.recentPaidOrders(customer.map(ShopCustomers.Customer::id).orElse(null)).stream().map(ShopController::view).toList());
     model.addAttribute("error", error);
     return "shop/index";
   }

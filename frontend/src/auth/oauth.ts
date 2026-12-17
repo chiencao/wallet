@@ -43,3 +43,9 @@ export async function answerAuthorizationRequest(requestId: string, decision: 'a
   const next = await api<Next>(`/oauth2/requests/${encodeURIComponent(requestId)}/${decision}`, { method: 'POST' })
   window.location.assign(next.redirectUrl)
 }
+
+/** The email the client suggested for this request (OIDC login_hint), or null. */
+export async function getLoginHint(requestId: string): Promise<string | null> {
+  const res = await api<{ loginHint?: string | null }>(`/oauth2/requests/${encodeURIComponent(requestId)}/login-hint`)
+  return res.loginHint ?? null
+}

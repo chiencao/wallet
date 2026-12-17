@@ -76,6 +76,17 @@ class OAuthRequests {
         .update() == 1;
   }
 
+  /** Stores the client's login hint once (a PAR replay does not change it). */
+  void setLoginHint(UUID id, String loginHint) {
+    jdbc.sql("UPDATE wallet.oauth_requests SET login_hint = :h WHERE id = :id AND login_hint IS NULL")
+        .param("id", id).param("h", loginHint).update();
+  }
+
+  Optional<String> loginHint(UUID id) {
+    return jdbc.sql("SELECT login_hint FROM wallet.oauth_requests WHERE id = :id AND login_hint IS NOT NULL")
+        .param("id", id).query(String.class).optional();
+  }
+
   boolean deny(UUID id, UUID userId, Instant now) {
     return jdbc.sql("""
             UPDATE wallet.oauth_requests SET status = 'DENIED', user_id = :u

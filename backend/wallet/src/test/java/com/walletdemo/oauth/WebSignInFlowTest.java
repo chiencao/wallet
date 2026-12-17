@@ -216,6 +216,14 @@ class WebSignInFlowTest {
   }
 
   @Test
+  void signInPageGetsTheDemoPasswordFromThePublicConfig() throws Exception {
+    mvc.perform(get("/api/config"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.bankUrl").value(props.bank().publicUrl()))
+        .andExpect(jsonPath("$.demoPassword").value(props.demo().password()));
+  }
+
+  @Test
   void metadataDescribesTheServer() throws Exception {
     mvc.perform(get("/.well-known/oauth-authorization-server"))
         .andExpect(status().isOk())

@@ -222,7 +222,8 @@ Re-running reconciliation for the same date = new attempt: on MANUAL re-run the 
 ### Schema `bank`
 | Table | Columns |
 |---|---|
-| `transfers` | id uuid PK, reference UNIQUE (`BNK-20261217-000123`), va_number, amount_minor, direction (`IN`), created_at, webhook_status (`PENDING`/`DELIVERED`/`FAILED`/`SUPPRESSED`), webhook_attempts, chaos (`NONE`/`DROP`/`DUPLICATE`) |
+| `customers` | id, name, wallet_va (saved payee); seeded Alice, Bob, Sam: the "Signed in as" demo customers |
+| `transfers` | id uuid PK, reference UNIQUE (`BNK-20261217-000123`), va_number, amount_minor, direction (`IN`), created_at, webhook_status (`PENDING`/`DELIVERED`/`FAILED`/`SUPPRESSED`), webhook_attempts, chaos (`NONE`/`DROP`/`DUPLICATE`), webhook_last_answer, customer_id null |
 | `used_client_assertions` | jti PK, expires_at (replay protection for private_key_jwt) |
 
 The pooled account balance = sum of transfers. Bank API clients (wallet client id + public key) come from configuration.
@@ -232,7 +233,8 @@ The pooled account balance = sum of transfers. Bank API clients (wallet client i
 |---|---|
 | `products` | id, sku, name, price_minor, image_url |
 | `cart_items` | id, product_id, quantity (the one seeded cart) |
-| `orders` | id uuid, order_ref UNIQUE, total_minor, status (`PENDING`/`PAID`/`EXPIRED`), wallet_payment_id, oauth_state UNIQUE, code_verifier, created_at, paid_at |
+| `orders` | id uuid, order_ref UNIQUE, total_minor, status (`PENDING`/`PAID`/`EXPIRED`), wallet_payment_id, oauth_state UNIQUE, code_verifier, customer_id null, created_at, paid_at |
+| `customers` | id, name; seeded Alice, Bob: the "Shopping as" demo customers |
 
 ### Seed data (Flyway)
 | Who | Email | Role | Wallet | Notes |
@@ -284,9 +286,10 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 | POST /oauth2/login | `{requestId, email, password}` | 200 `{redirectUrl}` + `wallet_sso`; 400 request closed; 401 generic; 423 account-locked (5 failures, 15 min); 429 |
 | POST /oauth2/signup | `{requestId, email, displayName, password}` | 201 `{redirectUrl}` + `wallet_sso` (role USER, wallet + VA created); 400 validation; 409 email-taken; 429 |
 | GET /oauth2/requests/{id} | `wallet_sso` | `{clientName, signedInAs, payment:{merchantName, amountMinor, orderRef, status}, balanceMinor, vaNumber, expiresAt}`; 401 |
+| GET /oauth2/requests/{id}/login-hint | public (the sign-in page is before sign-in) | `{loginHint}`: the email the client suggested, pre-filled on the sign-in page; absent if none |
 | POST /oauth2/requests/{id}/approve | `wallet_sso` | 200 `{redirectUrl}` (shop `/return?code&state&iss`); 422 insufficient-funds / payment-expired / cannot-pay-own-merchant; 400 closed |
 | POST /oauth2/requests/{id}/deny | `wallet_sso` | 200 `{redirectUrl}` (`?error=access_denied&state&iss`) |
-| POST /oauth2/par | form, client auth, `Idempotency-Key`: `response_type=code, redirect_uri, scope=payment, state, code_challenge, code_challenge_method=S256, authorization_details=[{type:"payment", amount_minor, currency, order_ref}]` | 201 `{request_uri, expires_in, payment_id}`; replay with the same parameters → same; 400 `{error}`; 401 invalid_client |
+| POST /oauth2/par | form, client auth, `Idempotency-Key`: `response_type=code, redirect_uri, scope=payment, state, code_challenge, code_challenge_method=S256, authorization_details=[{type:"payment", amount_minor, currency, order_ref}]`, optional `login_hint` (an email, OIDC-style; anything else is ignored) | 201 `{request_uri, expires_in, payment_id}`; replay with the same parameters → same; 400 `{error}`; 401 invalid_client |
 | POST /oauth2/token | form, client auth: `grant_type=authorization_code, code, redirect_uri, code_verifier` | 200 `{access_token, token_type:"Bearer", expires_in:300, scope, authorization_details:[{payment_id, amount_minor, currency, order_ref}]}`, `no-store`; 400 invalid_grant |
 
 **Merchant API**
@@ -330,11 +333,16 @@ Errors: RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`
 
 ## 8. UX
 
-**Bank (http://localhost:8090/):** "Demo Bank". Field *Virtual account* (pre-filled from `?va=`), field *Amount (USD)*, button *Top up*.
+**Bank (http://localhost:8090/):** "Demo Bank". *Signed in as* dropdown (Guest or a seeded bank customer, instead of a
+login; remembered in an HttpOnly cookie): a customer's saved payee (their wallet VA) pre-fills the form and the table
+shows only their transfers. Field *Virtual account* (pre-filled from `?va=`), field *Amount (USD)*, button *Top up*.
 Collapsed "Simulate problems": radio None / Don't send webhook / Send webhook twice. Below: last 10 transfers with webhook
 status and a *Resend webhook* button.
 
-**Shop (http://localhost:8070/):** "Gadget Hub". Cart table (seeded), total, button *Pay with Wallet* (→ the wallet's
+**Shop (http://localhost:8070/):** "Gadget Hub". *Shopping as* dropdown (Guest or a seeded shop customer, instead of a
+login): orders are recorded per customer and *Recent orders* shows only theirs; paying still signs in at the wallet. The
+shop sends the customer's email as `login_hint` in its pushed request, so the wallet's sign-in page pre-fills it; any
+wallet account can still sign in (the shop's customer and the wallet account belong to different companies). Cart table (seeded), total, button *Pay with Wallet* (→ the wallet's
 sign-in if needed, then its consent page). Return page: "Order paid ✓", "Payment cancelled", "Not enough money in your
 wallet" or "Payment not completed". *Recent orders* lists paid orders only: each click on *Pay with Wallet* opens a PENDING order,
 and a failed or cancelled payment leaves it open (the customer may top up and pay the same link). PENDING orders older

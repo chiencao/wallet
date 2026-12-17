@@ -73,9 +73,9 @@ public class ShopService {
    * came back) is not an order the customer placed. Unfinished checkouts older than the payment window are closed as
    * EXPIRED here, so the table does not fill with stale PENDING rows.
    */
-  public List<Order> recentPaidOrders() {
+  public List<Order> recentPaidOrders(Integer customerId) {
     store.expirePendingCreatedBefore(clock.instant().minus(PAYMENT_WINDOW));
-    return store.recentPaid(5);
+    return store.recentPaid(customerId, 5);
   }
 
   /** A started checkout: the wallet URL the browser goes to, and the state the browser keeps in a cookie. */
@@ -86,16 +86,16 @@ public class ShopService {
    *
    * @throws WalletMerchantClient.WalletUnavailableException when the wallet call fails (order stays PENDING)
    */
-  public Started checkout() {
+  public Started checkout(Integer customerId, String loginHint) {
     long total = total(store.cart());
     UUID orderId = UUID.randomUUID();
     String orderRef = newOrderRef();
     String state = randomToken();
     String verifier = randomToken(); // 43 characters: RFC 7636 code_verifier
-    store.createOrder(orderId, orderRef, total, state, verifier);
+    store.createOrder(orderId, orderRef, total, state, verifier, customerId);
     // The order id doubles as the Idempotency-Key: retrying this order's call cannot create a second payment.
     Pushed pushed = wallet.pushAuthorization(orderId,
-        new PaymentRequest(state, codeChallenge(verifier), total, orderRef));
+        new PaymentRequest(state, codeChallenge(verifier), total, orderRef, loginHint));
     store.setWalletPaymentId(orderId, pushed.payment_id()); // known from the start: recovery needs it
     return new Started(props.walletPublicUrl() + "/oauth2/authorize?client_id=" + enc(props.clientId())
         + "&request_uri=" + enc(pushed.request_uri()), state);

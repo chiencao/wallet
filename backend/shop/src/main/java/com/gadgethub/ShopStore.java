@@ -54,12 +54,13 @@ public class ShopStore {
   public record Checkout(Order order, String codeVerifier) {}
 
   /** {@code state} and {@code codeVerifier}: random per checkout (the OAuth request to the wallet). */
-  public void createOrder(UUID id, String orderRef, long totalMinor, String state, String codeVerifier) {
+  public void createOrder(UUID id, String orderRef, long totalMinor, String state, String codeVerifier,
+      Integer customerId) {
     jdbc.sql("""
-            INSERT INTO shop.orders (id, order_ref, total_minor, status, oauth_state, code_verifier)
-            VALUES (:id, :ref, :total, 'PENDING', :state, :verifier)""")
+            INSERT INTO shop.orders (id, order_ref, total_minor, status, oauth_state, code_verifier, customer_id)
+            VALUES (:id, :ref, :total, 'PENDING', :state, :verifier, :customer)""")
         .param("id", id).param("ref", orderRef).param("total", totalMinor).param("state", state)
-        .param("verifier", codeVerifier).update();
+        .param("verifier", codeVerifier).param("customer", customerId, java.sql.Types.INTEGER).update();
   }
 
   public Optional<Checkout> checkoutByState(String state) {
@@ -101,9 +102,11 @@ public class ShopStore {
         .param("cutoff", Timestamp.from(cutoff)).update();
   }
 
-  public List<Order> recentPaid(int limit) {
-    return jdbc.sql("SELECT " + ORDER_COLUMNS
-            + " FROM shop.orders WHERE status = 'PAID' ORDER BY paid_at DESC, id LIMIT :n")
-        .param("n", limit).query(ORDER).list();
+  /** Paid orders of {@code customerId} (null: guest orders), newest first. */
+  public List<Order> recentPaid(Integer customerId, int limit) {
+    return jdbc.sql("SELECT " + ORDER_COLUMNS + """
+             FROM shop.orders WHERE status = 'PAID' AND customer_id IS NOT DISTINCT FROM :c
+            ORDER BY paid_at DESC, id LIMIT :n""")
+        .param("c", customerId, java.sql.Types.INTEGER).param("n", limit).query(ORDER).list();
   }
 }

@@ -36,3 +36,10 @@ form.checkout { margin: 16px 0 32px; text-align: right; }
 .notice h2 { margin: 0 0 6px; font-size: 1.2rem; }
 .notice p { margin: 4px 0; }
 ol.try-this li { margin-bottom: 8px; }
+
+/* "Signed in as" / "Shopping as" bar: a demo customer picker instead of a login */
+.signed-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 20px; padding: 10px 14px;
+  border-radius: 8px; background: #f1f5f9; }
+.signed-in label { font-weight: 600; }
+.signed-in select { width: auto; }
+.signed-in button { width: auto; }

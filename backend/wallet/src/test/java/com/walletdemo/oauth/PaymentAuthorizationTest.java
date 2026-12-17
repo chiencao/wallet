@@ -299,6 +299,27 @@ class PaymentAuthorizationTest {
   }
 
   @Test
+  void theMerchantsLoginHintPrefillsTheSignInPage() throws Exception {
+    String state = Hashing.randomToken(16);
+    var pushed = mvc.perform(par(UUID.randomUUID(), state, Pkce.challenge(Hashing.randomToken(32)), AMOUNT,
+            "GH-HINT-" + suffix(), "login_hint", " Bob@Demo.Local "))
+        .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    String requestId = JsonPath.<String>read(pushed, "$.request_uri")
+        .substring(AuthorizationService.REQUEST_URI_PREFIX.length());
+    // Public (the sign-in page comes before sign-in), only a suggestion.
+    mvc.perform(get("/oauth2/requests/" + requestId + "/login-hint"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.loginHint").value("bob@demo.local"));
+
+    // Not an email: ignored, never an error.
+    var noHint = mvc.perform(par(UUID.randomUUID(), state, Pkce.challenge(Hashing.randomToken(32)), AMOUNT,
+            "GH-HINT2-" + suffix(), "login_hint", "<script>"))
+        .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    String otherId = JsonPath.<String>read(noHint, "$.request_uri")
+        .substring(AuthorizationService.REQUEST_URI_PREFIX.length());
+    mvc.perform(get("/oauth2/requests/" + otherId + "/login-hint")).andExpect(jsonPath("$.loginHint").doesNotExist());
+  }
+
+  @Test
   void anExpiredTokenCannotCharge() throws Exception {
     Checkout checkout = push(AMOUNT, "GH-TOKEXP-" + suffix());
     String accessToken = JsonPath.read(token(approve(checkout), checkout.verifier()).andReturn().getResponse()

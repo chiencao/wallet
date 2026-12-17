@@ -38,12 +38,15 @@ the repo).
 
 ## Try this (5 minutes)
 
-1. **Pay at the shop**: open the shop (:8070) → *Pay with Wallet* → the wallet's sign-in page: sign in as Alice →
+1. **Pay at the shop**: open the shop (:8070), optionally pick *Shopping as: Alice Nguyen* (the shop and the bank have
+   no login: a dropdown picks one of their own demo customers) → *Pay with Wallet* → the wallet's sign-in page, with
+   Alice's email already filled in from the shop's `login_hint` (any account can still sign in): sign in as Alice →
    the wallet's consent page ("Gadget Hub asks to charge your wallet") → *Approve $98.00* → back on the shop:
    "Order paid ✓". *Cancel* instead takes no money.
 2. **Seller income**: sign in as `seller@demo.local` → the payment is in Activity.
 3. **Top up**: Wallet dashboard → *Top up at bank* opens the bank's own site (virtual account pre-filled) → amount →
-   *Top up*: the bank's server sends a signed webhook to the wallet's server (not through your browser) and the
+   *Top up* (or open the bank directly and pick *Signed in as: Alice Nguyen*: her saved payee fills in her wallet's
+   virtual account): the bank's server sends a signed webhook to the wallet's server (not through your browser) and the
    balance updates. The bank page shows what the wallet answered (`HTTP 200 CREDITED`).
 4. **Break it**: at the bank pick *Simulate problems → Don't send webhook* and top up again: the bank has the money,
    the wallet does not.
@@ -224,10 +227,10 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
    if the shop lost its token). All were fixed with tests, or written down as trade-offs; see
    `agent-log/*-oauth-review-fixes.md`.
 
-**Evals that gate the agents' code:** 314 backend tests (Testcontainers Postgres: 254 wallet, including concurrency and
-idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 12 shop; 28 system
+**Evals that gate the agents' code:** 320 backend tests (Testcontainers Postgres: 256 wallet, including concurrency and
+idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 12 shop; 32 system
 tests that boot the three apps together, including one proving no system can open another's database), 33 frontend unit tests,
-21 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
+24 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
 `scripts/ha-demo.sh`, and CI running all of them.
 
 ## Where I had to step in

@@ -33,7 +33,7 @@ export function useTransactionsPaged(limit = 20) {
   })
 }
 
-type PublicConfig = { bankUrl: string }
+type PublicConfig = { bankUrl: string; demoPassword?: string }
 
 /** Public settings from the wallet server (the bank's website differs locally and on the host). */
 export function usePublicConfig() {

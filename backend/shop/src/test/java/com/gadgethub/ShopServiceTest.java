@@ -67,13 +67,14 @@ class ShopServiceTest {
     when(store.cart()).thenReturn(List.of(new CartLine("HP-100", "Headphones", 5999, 1)));
     when(wallet.pushAuthorization(any(), any())).thenReturn(
         new Pushed("urn:ietf:params:oauth:request_uri:abc", 900, paymentId));
-    var started = shop.checkout();
+    var started = shop.checkout(null, null);
     assertThat(started.walletUrl()).isEqualTo("http://wallet.test/oauth2/authorize?client_id=gadgethub"
         + "&request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3Aabc");
 
     ArgumentCaptor<String> state = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<String> verifier = ArgumentCaptor.forClass(String.class);
-    verify(store).createOrder(any(), anyString(), eq(5999L), state.capture(), verifier.capture());
+    verify(store).createOrder(any(), anyString(), eq(5999L), state.capture(), verifier.capture(),
+        org.mockito.ArgumentMatchers.isNull());
     ArgumentCaptor<PaymentRequest> pushed = ArgumentCaptor.forClass(PaymentRequest.class);
     verify(wallet).pushAuthorization(any(), pushed.capture());
     assertThat(verifier.getValue()).hasSize(43);

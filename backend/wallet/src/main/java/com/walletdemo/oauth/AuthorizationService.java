@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -113,9 +114,28 @@ public class AuthorizationService {
       if (!request.isOpenAt(now)) {
         throw OAuthException.invalidRequest("This payment request was already answered or has expired.");
       }
+      String loginHint = loginHint(form.getFirst("login_hint"));
+      if (loginHint != null) {
+        requests.setLoginHint(request.id(), loginHint);
+      }
       long expiresIn = Math.max(0, Duration.between(now, request.expiresAt()).toSeconds());
       return new Pushed(REQUEST_URI_PREFIX + request.id(), expiresIn, intent.id());
     });
+  }
+
+  /** An email-shaped hint (OIDC {@code login_hint}), else none: a hint is never an error. */
+  private static String loginHint(String raw) {
+    if (raw == null) {
+      return null;
+    }
+    String hint = raw.strip().toLowerCase(java.util.Locale.ROOT);
+    return hint.length() <= 254 && hint.matches("^[^@\\s]{1,64}@[^@\\s]+\\.[^@\\s]+$") ? hint : null;
+  }
+
+  /** The email the sign-in page pre-fills for an open request (from the client's {@code login_hint}), if any. */
+  Optional<String> loginHintOf(UUID requestId) {
+    return requests.find(requestId).filter(r -> r.isOpenAt(clock.instant()))
+        .flatMap(r -> requests.loginHint(r.id()));
   }
 
   private record PaymentDetail(Number amountMinor, String currency, String orderRef) {}

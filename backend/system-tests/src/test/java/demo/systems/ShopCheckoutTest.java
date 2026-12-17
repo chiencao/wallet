@@ -42,7 +42,7 @@ class ShopCheckoutTest extends SystemTest {
     ShopProperties props = shop.getBean(ShopProperties.class);
     var client = new WalletMerchantClient(shop.getBean(RestClient.Builder.class), props, walletBaseUrl);
     var service = new ShopService(shop.getBean(ShopStore.class), client, props, Clock.systemUTC());
-    return MockMvcBuilders.standaloneSetup(new ShopController(service, props)).build();
+    return MockMvcBuilders.standaloneSetup(new ShopController(service, shop.getBean(com.gadgethub.ShopCustomers.class), props)).build();
   }
 
   /** One checkout as the browser sees it: the wallet URL the shop sent it to, and the order behind it. */

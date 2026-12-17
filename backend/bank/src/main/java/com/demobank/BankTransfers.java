@@ -46,15 +46,22 @@ public class BankTransfers {
     this.clock = clock;
   }
 
-  /** Records an incoming transfer with a new reference {@code BNK-YYYYMMDD-NNNNNN}. */
+  /** Records an incoming transfer with a new reference {@code BNK-YYYYMMDD-NNNNNN} (sender unknown). */
   public Transfer createIncoming(String vaNumber, long amountMinor, Chaos chaos) {
+    return createIncoming(vaNumber, amountMinor, chaos, null);
+  }
+
+  /** {@code customerId}: the bank customer who sent it, or null for a guest. */
+  public Transfer createIncoming(String vaNumber, long amountMinor, Chaos chaos, Integer customerId) {
     Instant now = clock.instant();
     long seq = jdbc.sql("SELECT nextval('bank.transfer_ref_seq')").query(Long.class).single();
     String reference = "BNK-" + DAY.format(now) + "-" + String.format("%06d", seq);
     WebhookStatus status = chaos == Chaos.DROP ? WebhookStatus.SUPPRESSED : WebhookStatus.PENDING;
     jdbc.sql("""
-            INSERT INTO bank.transfers (reference, va_number, amount_minor, direction, created_at, webhook_status, chaos)
-            VALUES (:ref, :va, :amount, 'IN', :at, :status, :chaos)""")
+            INSERT INTO bank.transfers
+              (reference, va_number, amount_minor, direction, created_at, webhook_status, chaos, customer_id)
+            VALUES (:ref, :va, :amount, 'IN', :at, :status, :chaos, :customer)""")
+        .param("customer", customerId, java.sql.Types.INTEGER)
         .param("ref", reference).param("va", vaNumber).param("amount", amountMinor)
         .param("at", Timestamp.from(now)).param("status", status.name()).param("chaos", chaos.name())
         .update();
@@ -69,6 +76,14 @@ public class BankTransfers {
   public List<Transfer> latest(int limit) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM bank.transfers ORDER BY created_at DESC, reference DESC LIMIT :n")
         .param("n", limit).query(MAPPER).list();
+  }
+
+  /** The latest transfers sent by {@code customerId} (null: by guests and the opening balances). */
+  public List<Transfer> latestOf(Integer customerId, int limit) {
+    return jdbc.sql("SELECT " + COLUMNS + """
+             FROM bank.transfers WHERE customer_id IS NOT DISTINCT FROM :c
+            ORDER BY created_at DESC, reference DESC LIMIT :n""")
+        .param("c", customerId, java.sql.Types.INTEGER).param("n", limit).query(MAPPER).list();
   }
 
   public void markPending(String reference) {

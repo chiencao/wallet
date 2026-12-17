@@ -45,7 +45,9 @@ public class WalletMerchantClient {
     }
   }
 
-  public record PaymentRequest(String state, String codeChallenge, long amountMinor, String orderRef) {}
+  /** {@code loginHint}: an email the wallet pre-fills on its sign-in page (OIDC login_hint), or null. */
+  public record PaymentRequest(String state, String codeChallenge, long amountMinor, String orderRef,
+      String loginHint) {}
 
   /** {@code payment_id}: the wallet payment this request creates (kept with the order for recovery). */
   public record Pushed(String request_uri, long expires_in, UUID payment_id) {}
@@ -92,6 +94,9 @@ public class WalletMerchantClient {
     form.add("state", request.state());
     form.add("code_challenge", request.codeChallenge());
     form.add("code_challenge_method", "S256");
+    if (request.loginHint() != null) {
+      form.add("login_hint", request.loginHint());
+    }
     form.add("authorization_details", "[{\"type\":\"payment\",\"amount_minor\":" + request.amountMinor()
         + ",\"currency\":\"USD\",\"order_ref\":\"" + request.orderRef() + "\"}]");
     return call("push the payment request", () -> http.post().uri("/oauth2/par")

@@ -107,6 +107,18 @@ public class SignInController {
         vaNumber, authRequest.expiresAt());
   }
 
+  record LoginHint(String loginHint) {}
+
+  /**
+   * The sign-in page's pre-filled email: the client's {@code login_hint} (e.g. the shop's "Shopping as" customer). No
+   * sign-in needed (the page is before sign-in); only the browser holding the unguessable request id can ask, and it
+   * is only a hint: any account can sign in.
+   */
+  @GetMapping("/oauth2/requests/{id}/login-hint")
+  LoginHint loginHint(@PathVariable UUID id) {
+    return new LoginHint(authorization.loginHintOf(id).orElse(null));
+  }
+
   @PostMapping("/oauth2/requests/{id}/approve")
   Next approve(@PathVariable UUID id, HttpServletRequest request) {
     signedInUser(request);

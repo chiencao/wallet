@@ -12,6 +12,17 @@
   <h1>🛒 Gadget Hub</h1>
   <p class="muted">A demo shop. Checkout is paid with the Wallet: you sign in there and confirm the payment.</p>
 
+  <form method="post" th:action="@{/customer}" class="signed-in" aria-label="Choose a demo shop customer">
+    <label for="customer">Shopping as</label>
+    <select id="customer" name="id">
+      <option value="" th:selected="${customer == null}">Guest</option>
+      <option th:each="c : ${customers}" th:value="${c.id}" th:text="${c.name}"
+              th:selected="${customer != null and customer.id == c.id}">Alice Nguyen</option>
+    </select>
+    <button type="submit">Switch</button>
+    <span class="muted">Demo only: picks a shop customer instead of a login. Paying still signs you in at the wallet.</span>
+  </form>
+
   <div class="notice error" th:if="${error}" th:text="${error}">Wallet unavailable</div>
 
   <h2>Your cart</h2>
@@ -35,7 +46,7 @@
     <button type="submit" id="pay-with-wallet">Pay with Wallet</button>
   </form>
 
-  <h2>Recent orders</h2>
+  <h2 th:text="${customer == null ? 'Recent guest orders' : 'Your recent orders'}">Recent orders</h2>
   <p class="muted" th:if="${#lists.isEmpty(orders)}">No paid orders yet.</p>
   <table th:unless="${#lists.isEmpty(orders)}" id="recent-orders">
     <thead><tr><th>Order</th><th class="num">Total</th><th>Status</th><th>Paid</th></tr></thead>
