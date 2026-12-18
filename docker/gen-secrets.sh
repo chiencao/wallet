@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # nexxo-fp: c0a8e19f
 # Generates the keys and secrets of the three systems. Each system gets only what it needs:
-#   wallet: its JWT signing keys, its private_key_jwt client key, the webhook secret, the SHA-256 of the merchant
-#           API key it issued to the shop, the cron token
+#   wallet: its JWT signing keys, its private_key_jwt client key, the webhook secret, the SHA-256 of the OAuth client
+#           secret it issued to the shop, the cron token
 #   bank:   its token-signing keys, the wallet's *public* client key, the webhook secret
-#   shop:   its merchant API key
+#   shop:   its OAuth client secret
 # Usage:
 #   bash docker/gen-secrets.sh <dir>   writes <dir>/wallet.properties, bank.properties, shop.properties
 #                                      (docker compose does this once, into one volume per system)

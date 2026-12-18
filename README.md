@@ -6,8 +6,9 @@ A USD wallet on a **double-entry ledger**, with a simulated **bank** (top-ups, s
 transaction investigation. Built for the Nexxo "Technical Lead, Core Technology" test, topic **01 Wallet**, AI-first:
 agents wrote the code, I scoped, directed, reviewed and decided.
 
-- **Live demo:** _TBD (Render + Neon; see [docs/deploy.md](docs/deploy.md))._ The free instance sleeps after 15 idle
-  minutes: the first request then takes about a minute.
+- **Live demo:** not deployed. The whole platform (three apps, Postgres, email inbox) runs locally with one command,
+  `docker compose up --build`: see [Run it](#run-it-one-command). A deploy plan for free hosting is in
+  [docs/deploy.md](docs/deploy.md).
 - **Demo accounts:** `alice@demo.local`, `bob@demo.local`, `seller@demo.local`,
   `admin@demo.local`, password `DemoPass-2026!`. Public demo data. You can also sign up.
 
@@ -37,7 +38,7 @@ the repo).
 |---|---|
 | Backend tests (Testcontainers: each app, then the three together) | `cd backend && ./mvnw verify` |
 | Frontend tests + build | `cd frontend && npm ci && npm test && npm run build` |
-| End-to-end (Playwright, in Docker, 19 tests) | `docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e` (or `bash e2e/run.sh` if the ports are busy); see [e2e/README.md](e2e/README.md) |
+| End-to-end (Playwright, in Docker, 24 tests) | `docker compose --profile e2e up --build --attach e2e --abort-on-container-exit --exit-code-from e2e` (or `bash e2e/run.sh` if the ports are busy); see [e2e/README.md](e2e/README.md) |
 | Two instances, job runs once | `bash scripts/ha-demo.sh` (nginx on :8088 in front of two wallet instances) |
 
 ## Try this (5 minutes)
@@ -130,6 +131,22 @@ app** (the protocol).
 reviewers immediately), and it lets me show careful credential handling. Passkeys are the next step (see below); with
 the protocol below they would change only the wallet's sign-in page.
 
+| Option | Why not (for this demo) |
+|---|---|
+| Passkeys (WebAuthn) | The strongest choice (phishing-resistant, nothing secret on the server) and my next step. But reviewers share demo accounts across their own devices, and a passkey is tied to one device or one sync account; adding a second sign-in method for recovery doubles the work. |
+| Magic links | Need email delivery that works on the first try: the free host blocks SMTP, free email APIs have daily limits and spam filtering, and a reviewer would have to own the inbox of the account they test. The link is also a bearer secret in an inbox. |
+| One-time codes (email/SMS) | Same delivery problem; SMS costs money and is open to SIM swap. |
+| **Password** | Works everywhere now, with no third party. Its weaknesses (guessing, reuse, leaks) are handled below: Argon2id, blocklist, rate limits, lockout, and the password is typed only on the wallet's own page. |
+
+**Simple for users, without weakening security:**
+- One form: email and password. No composition rules ("1 capital, 1 symbol"): length 12+ and a blocklist, as NIST
+  recommends.
+- Sign-up signs you in at once: no "check your email" step.
+- Sign in once, then the shop's "Pay with Wallet" skips the password (sign-in session, 12 h), except that approving a
+  payment needs a password typed in the last 15 minutes.
+- The shop sends the customer's email as a `login_hint`, so the wallet's sign-in page is already filled in.
+- Sessions renew silently (refresh token), so a user is not logged out every 15 minutes.
+
 **Protocol: OAuth 2 authorization code + PKCE.** The wallet is its own authorization server, with two clients:
 
 - **The wallet's own web app.** Its backend is the OAuth client (the "backend for frontend" pattern the IETF recommends
@@ -149,9 +166,30 @@ request, for example a checkout from the shop. Details, and why I did not use a 
 | Guessing | per-IP rate limit, 5 failures → 15-minute lock, unknown emails cost one Argon2 check too, at most 4 hashes at once | limits online guessing and memory use |
 | Access token | **JWT signed ES256** (ECDSA P-256), 15 min, claims `sub`, `roles`, `jti` | role in the token for RBAC; asymmetric: public key at `/.well-known/jwks.json` |
 | Refresh token | 256-bit random, stored only as SHA-256, 7 days, **rotated on every use**; reuse of an old one revokes the family | stolen refresh tokens are detected |
+| Sign-in session (`wallet_sso`) | 256-bit random, stored only as SHA-256, 12 h, `HttpOnly; Secure; SameSite=Lax`, revoked on logout | a database leak gives no usable session |
+| OAuth codes and shop tokens | 256-bit random, stored only as SHA-256; shop token 5 min and bound to one payment | same |
 | Storage in the browser | both in `HttpOnly; Secure; SameSite=Strict` cookies, narrow paths, never in localStorage; CSRF token as well | JavaScript (XSS) cannot read tokens |
 | Logout | revokes the refresh family and denylists the access token's `jti` (checked on every request, 30 s local cache) | immediate revocation |
 | RBAC | URL rules per caller type + method security + ownership checks; test matrix of 19 endpoints × 5 callers | |
+
+**Secrets, and the cryptography I rely on.**
+- **Where secrets live.** Nothing secret is in the repo. Keys and secrets are generated on first start
+  (`docker/gen-secrets.sh`: OpenSSL), one file per system on its own Docker volume; in production they are the host's
+  environment variables. Each system gets only its own: the wallet keeps only the SHA-256 of the secret it gave the
+  shop, and the bank only the wallet's public key.
+- **Random values** (tokens, codes, PKCE verifiers, `state`) come from `SecureRandom`, 256 bits each.
+- **Two kinds of hashing, on purpose.** Passwords are low-entropy, so they get a slow, memory-hard hash (Argon2id).
+  Tokens are 256-bit random, so guessing is impossible anyway and a fast SHA-256 is enough. A leaked table gives
+  nothing usable either way.
+- **Signatures.** ES256 (ECDSA on P-256 with SHA-256): small keys and signatures; only the wallet can sign, anyone can
+  verify with the public key. Bank webhooks use HMAC-SHA256 (a shared secret: both sides are fixed and known).
+- **PKCE S256.** The shop and the web app keep a random verifier and send only its SHA-256 (the challenge); the code is
+  useless without the verifier.
+- **Comparisons** of secrets, signatures and PKCE values are constant time (`MessageDigest.isEqual`), so response time
+  leaks nothing.
+- **In transit:** TLS from the host (HTTPS; cookies are `Secure`, switched off only for plain-HTTP localhost).
+- **At rest:** the database holds no secret in plain text (only Argon2id and SHA-256 hashes), so a database leak gives
+  no password, token or session. Private keys are in environment variables, never in the database.
 
 **Trade-offs.** Checking the `jti` denylist on every request gives up part of "stateless JWT" for instant
 revocation. Sign-up returns 409 for a taken email and lockout returns 423, so emails can be enumerated (rate-limited;
@@ -231,11 +269,37 @@ file carries the AGENTS.md fingerprint, every commit ends with `Agent: …` (bot
    if the shop lost its token). All were fixed with tests, or written down as trade-offs; see
    `agent-log/*-oauth-review-fixes.md`.
 
-**Evals that gate the agents' code:** 320 backend tests (Testcontainers Postgres: 256 wallet, including concurrency and
-idempotency races, the RBAC matrix, the OAuth + PKCE checks and database trigger tests; 20 bank; 12 shop; 32 system
-tests that boot the three apps together, including one proving no system can open another's database), 33 frontend unit tests,
-24 Playwright end-to-end tests of the demo use cases (run in Docker and in CI), `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh`,
-`scripts/ha-demo.sh`, and CI running all of them.
+### Evals and tests that checked the agents' code
+
+**Definition of done, given to every agent in its brief** (CLAUDE.md §5): `./mvnw verify` green, fingerprint check
+green, its use cases from `docs/design.md` §9 covered by tests, and `docker compose up --build` still working. An
+agent's branch was merged only after I re-ran the whole suite on the merged result, not on the agent's own report.
+
+| Layer | Count | What it proves | Examples |
+|---|---|---|---|
+| Money invariants (real Postgres, Testcontainers) | part of the 256 wallet tests | The ledger cannot be wrong, even under load | `concurrentTransfersNeverOverdrawAndNeverDeadlock` (100 transfers both ways at once, then 60 concurrent drains of a $50 wallet: exactly 50 succeed), `concurrentTransfersBothWaysConserveMoney` (40 through the HTTP API, total unchanged), `concurrentRetriesWithOneKeyMoveMoneyOnce`, `sameIdempotencyKeyReplaysAndDifferentBodyIsRejected`, `bankReferenceIsCreditedOnlyOnce`, `databaseRejectsUnbalancedEntriesAndChangesToHistory` (the triggers themselves, with code bypassed) |
+| Security | part of the 256 wallet tests | Each protection holds, tested from the attacker's side | `RbacMatrixTest` (19 endpoints × 5 callers, every cell asserted), `PkceTest` (RFC 7636 example vector, wrong verifiers), `aReplayedCodeIsRefusedAndRevokesTheTokenItGave`, `refreshRotatesAndReuseOfAnOldTokenRevokesTheFamily`, `fiveFailuresLockTheAccountForFifteenMinutes`, `apiPostWithoutCsrfTokenIsForbidden`, `forgedOrStaleWebhookIsRefusedAndStored` |
+| Architecture | 1 + 2 | Agents cannot quietly break the boundaries | `ModuleBoundariesTest` (ArchUnit: other modules use the ledger only through `LedgerService`); `SeparationTest` (no system can log in to another's database) |
+| Each app | 256 wallet, 20 bank, 12 shop | API contracts, errors (RFC 9457), reconciliation checks, alert email | `ReconciliationServiceTest`, `WebhookFloodTest`, `ShopServiceTest` |
+| Cross-system | 32 | The three apps together, over real HTTP and their own auth | `ShopCheckoutTest` (PAR → consent → charge, lost token, other browser), `topUpAtBankCreditsWalletThroughSignedWebhook`, `duplicateWebhookCreditsOnce`, `droppedWebhookLeavesMoneyAtBankOnlyUntilResent` |
+| Frontend unit | 33 | Money parsing and formatting with string logic (no floats), transaction display, admin API mapping | `src/lib/money.test.ts`, `src/lib/transactions.test.ts`, `src/api/admin.test.ts` |
+| End to end (Playwright, Docker) | 24 | The demo use cases as a reviewer would click them | sign-up, transfer, top-up at the bank, checkout at the shop, reconciliation catching a missing webhook and the admin repair |
+| High availability | script | Two wallet instances: the daily job runs once | `scripts/ha-demo.sh` |
+| AGENTS.md rules | scripts | Every file fingerprinted, every commit has an `Agent:` line | `scripts/check-fingerprints.sh`, `scripts/check-commit-trailers.sh` |
+
+**Where they run:** CI (`.github/workflows/ci.yml`) runs the backend suite, the frontend tests and build, both
+AGENTS.md checks and the three Docker builds on every push; `e2e.yml` runs Playwright against the full
+`docker compose` stack.
+
+**Checks beyond tests:** an independent read-only review agent, twice (given the code and the brief or the RFCs, never
+my conclusions, so it was not anchored on what I believed). It found 8 issues, then 9; each was fixed with a new test or
+written down as a trade-off.
+
+**What each layer caught** (see "Where I had to step in"): the agents' unit tests passed, but the integration tests
+found the cookie token resolver that silently disabled CSRF; E2E found the sign-in page that never left `/signin`
+and `crypto.randomUUID` missing on plain HTTP; the review agent found the concurrent retry reporting insufficient
+funds and the lost-token payment. Lesson: tests an agent writes for its own code confirm what it meant to build. The
+tests that catch real bugs cross a boundary: real database, real HTTP, real browser, or another agent's eyes.
 
 ## Where I had to step in
 
